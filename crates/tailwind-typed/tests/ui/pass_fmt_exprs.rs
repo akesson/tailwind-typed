@@ -22,4 +22,16 @@ fn main() {
     let r = tw_fmt!(r#"{if full { Some(tw!("w-full")) } else { None }} {base}"#);
     assert_eq!(r, "w-full flex");
     assert_eq!(tw!(r#"flex p-2"#), "flex p-2");
+    // an argument used twice is evaluated once, as with format!
+    let calls = std::cell::Cell::new(0);
+    let next = || {
+        calls.set(calls.get() + 1);
+        Some(tw!("w-full"))
+    };
+    let _ = tw_fmt!("{0} p-2 {x}", next(), x = next());
+    let _ = tw_fmt!("{0} {}", tw!("flex"));
+    let _ = tw_fmt!("p-2 {x} {x}", x = None::<Tw>);
+    let twice = tw_fmt!("{0} p-2 {0}", next());
+    assert_eq!(twice, "w-full p-2 w-full");
+    assert_eq!(calls.get(), 3);
 }
