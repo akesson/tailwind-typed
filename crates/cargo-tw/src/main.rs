@@ -14,7 +14,8 @@
 //!
 //! All take `--config <tailwind-typed.json>`; by default the nearest one in the
 //! current directory or its parents. Sources are the `.rs` files under the
-//! config's directory, honoring `.gitignore`.
+//! config's directory and under the directories linked to it (a
+//! `tailwind-typed.json` with `"project"`), honoring `.gitignore`.
 
 mod generator;
 mod literals;
@@ -22,6 +23,8 @@ mod literals;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+use tailwind_typed_core::project::{self, CONFIG_FILE};
 
 const USAGE: &str = "\
 usage: cargo tw <command> [--config <tailwind-typed.json>]
@@ -168,26 +171,109 @@ fn run(args: Args) -> Result<bool, String> {
         Some(c) => c,
         None => find_config()?,
     };
-    let config = canonical(&config)?;
-    let root = config.parent().expect("a file has a parent").to_path_buf();
+    // A link (in a crate that belongs to an app elsewhere) stands for its project.
+    let config = canonical(&project::resolve_config(&config)?.0)?;
     let check = args.check;
     match args.cmd.as_str() {
         "manifest" => {
             let flags = [(args.check, "--check"), (args.report, "--report")];
-            generator::run(&config, &flags.iter().filter(|f| f.0).map(|f| f.1).collect::<Vec<_>>())
+            return generator::run(&config, &flags.iter().filter(|f| f.0).map(|f| f.1).collect::<Vec<_>>());
         }
-        "fmt" => fmt(&config, &root, check),
-        "inline" => inline(&config, &root, check),
-        "lint" => lint(&root),
-        "migrate" => migrate(&config, &root, check),
-        "dead" => dead(&config, &root),
-        "check" => check_all(&config, &root),
-        "install" => generator::install_for(&config).map(|dir| {
-            println!("the generator is installed in {}", dir.display());
-            true
-        }),
+        "install" => {
+            println!("the generator is installed in {}", generator::install_for(&config)?.display());
+            return Ok(true);
+        }
+        _ => {}
+    }
+    let project = Project::new(config)?;
+    match args.cmd.as_str() {
+        "fmt" => fmt(&project, check),
+        "inline" => inline(&project, check),
+        "lint" => lint(&project),
+        "migrate" => migrate(&project, check),
+        "dead" => dead(&project),
+        "check" => check_all(&project),
         _ => unreachable!("parse_args accepts only known commands"),
     }
+}
+
+/// A project and the code that belongs to it.
+struct Project {
+    /// Its `tailwind-typed.json`.
+    config: PathBuf,
+    /// The config's directory.
+    root: PathBuf,
+    /// Directories outside `root` (or in a project nested in it) whose
+    /// `tailwind-typed.json` links to this project: the macro checks their
+    /// crates against this project's manifest.
+    linked: Vec<PathBuf>,
+}
+
+impl Project {
+    /// `config` is canonical.
+    fn new(config: PathBuf) -> Result<Project, String> {
+        let root = config.parent().expect("a file has a parent").to_path_buf();
+        let mut linked = Vec::new();
+        // Links can be anywhere in the Cargo workspace.
+        let origin = workspace_root(&root).filter(|w| root.starts_with(w)).unwrap_or_else(|| root.clone());
+        for link in files_named(&origin, CONFIG_FILE) {
+            match project::resolve_config(&link) {
+                Ok((target, _)) if target == link => {} // a project
+                Ok((target, _)) if canonical(&target).is_ok_and(|t| t == config) => {
+                    linked.push(link.parent().expect("a file has a parent").to_path_buf())
+                }
+                Ok(_) => {} // a link to another project
+                Err(e) => eprintln!("warning: {e}"),
+            }
+        }
+        Ok(Project { config, root, linked })
+    }
+
+    /// The project's source files with one of `exts`, honoring .gitignore: the
+    /// files under its directory and under the directories linked to it. A
+    /// subdirectory with a `tailwind-typed.json` of its own is another project
+    /// (an app with its own Tailwind input and manifest) or belongs to one (a
+    /// link): its files are left to that project.
+    fn sources(&self, exts: &[&str]) -> Vec<PathBuf> {
+        self.files(exts, false)
+    }
+
+    /// [`Project::sources`], or with `nested`, also the files of the projects inside.
+    fn files(&self, exts: &[&str], nested: bool) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> =
+            std::iter::once(&self.root).chain(&self.linked).flat_map(|dir| files_under(dir, exts, nested)).collect();
+        files.sort();
+        files.dedup();
+        files
+    }
+
+    /// `p` relative to the project's directory, for messages.
+    fn rel<'a>(&self, p: &'a Path) -> std::borrow::Cow<'a, str> {
+        rel(&self.root, p)
+    }
+}
+
+/// The root of the Cargo workspace that `dir` is in, if it is in one.
+fn workspace_root(dir: &Path) -> Option<PathBuf> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = std::process::Command::new(cargo)
+        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .current_dir(dir)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    canonical(Path::new(String::from_utf8(out.stdout).ok()?.trim()).parent()?).ok()
+}
+
+/// The files called `name` under `root` (canonical), honoring .gitignore.
+fn files_named(root: &Path, name: &str) -> Vec<PathBuf> {
+    ignore::WalkBuilder::new(root)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()) && e.file_name() == name)
+        .map(|e| e.into_path())
+        .collect()
 }
 
 /// `"<path>: <error>"`, for `map_err`.
@@ -213,17 +299,11 @@ pub(crate) fn read_config(config: &Path) -> Result<serde_json::Value, String> {
 
 /// The manifest the config writes, if it exists; an error if it is stale (as
 /// `tw!` would report).
-fn load_manifest(config: &Path, root: &Path) -> Result<Option<tailwind_typed_core::Manifest>, String> {
-    let cfg = read_config(config)?;
-    let rel = cfg.get("manifest").and_then(|v| v.as_str()).unwrap_or(tailwind_typed_core::MANIFEST_FILE);
-    // `~/…` as the generator reads it.
-    let path = match (rel.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => root.join(rel),
-    };
+fn load_manifest(config: &Path) -> Result<Option<tailwind_typed_core::Manifest>, String> {
+    let path = project::manifest_path(config, &read_config(config)?);
     let Ok(json) = std::fs::read_to_string(&path) else { return Ok(None) };
     let manifest = tailwind_typed_core::Manifest::from_json(&json).map_err(at(&path))?;
-    let stale = manifest.stale_inputs(path.parent().unwrap_or(root));
+    let stale = manifest.stale_inputs(path.parent().expect("a file has a parent"));
     if !stale.is_empty() {
         return Err(format!(
             "{} is stale: {} changed since it was generated; regenerate it with `cargo tw manifest`",
@@ -242,18 +322,8 @@ fn find_config() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no tailwind-typed.json in {} or its parents (pass --config)", cwd.display()))
 }
 
-/// The config's default file name.
-const CONFIG_FILE: &str = "tailwind-typed.json";
-
-/// Source files of the project at `root` with one of `exts`, honoring
-/// .gitignore. A subdirectory with a `tailwind-typed.json` of its own is
-/// another project (an app with its own Tailwind input and manifest, whose
-/// crates the macro checks against that manifest): its files are left to it.
-fn sources(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
-    files_under(root, exts, false)
-}
-
-/// [`sources`], or with `nested`, also the files of the projects inside.
+/// The files under `root` with one of `exts`, honoring .gitignore; without
+/// `nested`, not those in a subdirectory with a `tailwind-typed.json` of its own.
 fn files_under(root: &Path, exts: &[&str], nested: bool) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = ignore::WalkBuilder::new(root)
         .filter_entry(move |e| nested || e.depth() == 0 || !e.path().join(CONFIG_FILE).is_file())
@@ -268,9 +338,9 @@ fn files_under(root: &Path, exts: &[&str], nested: bool) -> Vec<PathBuf> {
 }
 
 /// Every `.rs` file with its class literals. Files that don't lex are skipped with a warning.
-fn literal_files(root: &Path) -> Vec<(PathBuf, String, Vec<literals::Literal>)> {
+fn literal_files(project: &Project) -> Vec<(PathBuf, String, Vec<literals::Literal>)> {
     let mut out = Vec::new();
-    for path in sources(root, &["rs"]) {
+    for path in project.sources(&["rs"]) {
         let Ok(src) = std::fs::read_to_string(&path) else { continue };
         if !src.contains("tw!") && !src.contains("tw_fmt!") && !src.contains("#[tw(") {
             continue;
@@ -284,8 +354,18 @@ fn literal_files(root: &Path) -> Vec<(PathBuf, String, Vec<literals::Literal>)> 
     out
 }
 
+/// `p` relative to `root`, with `..` when it is outside (a linked crate).
 fn rel<'a>(root: &Path, p: &'a Path) -> std::borrow::Cow<'a, str> {
-    p.strip_prefix(root).unwrap_or(p).to_string_lossy()
+    if let Ok(inside) = p.strip_prefix(root) {
+        return inside.to_string_lossy();
+    }
+    let shared = root.components().zip(p.components()).take_while(|(a, b)| a == b).count();
+    // Only the filesystem root (or not even that: another drive) in common.
+    if shared <= 1 {
+        return p.to_string_lossy();
+    }
+    let up = root.components().skip(shared).map(|_| std::path::Component::ParentDir);
+    up.chain(p.components().skip(shared)).collect::<PathBuf>().to_string_lossy().into_owned().into()
 }
 
 fn line_of(src: &str, byte: usize) -> usize {
@@ -331,8 +411,8 @@ fn put_back(run: &str, sorted: &[String]) -> String {
 
 /// Sorts each run of classes between placeholders into Tailwind's order,
 /// keeping the literal's whitespace and line breaks.
-fn fmt(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
-    let files = literal_files(root);
+fn fmt(project: &Project, check: bool) -> Result<bool, String> {
+    let files = literal_files(project);
     // (file, literal, content range, runs, placeholders) for every editable literal
     let mut found = Vec::new();
     let mut skipped = 0;
@@ -357,7 +437,7 @@ fn fmt(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
         Vec::new()
     } else {
         serde_json::from_str::<Vec<Vec<String>>>(&generator::query(
-            config,
+            &project.config,
             "--order",
             &serde_json::to_string(&lists).unwrap(),
         )?)
@@ -387,7 +467,7 @@ fn fmt(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
             for (range, new) in &list {
                 eprintln!(
                     "{}:{}: not in Tailwind order; expected \"{new}\"",
-                    rel(root, path),
+                    project.rel(path),
                     line_of(src, range.start)
                 );
             }
@@ -398,7 +478,7 @@ fn fmt(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
             out.replace_range(range.clone(), new);
         }
         std::fs::write(path, out).map_err(at(path))?;
-        println!("sorted {} literal(s) in {}", list.len(), rel(root, path));
+        println!("sorted {} literal(s) in {}", list.len(), project.rel(path));
     }
     if skipped > 0 {
         eprintln!("left {skipped} literal(s) with escape sequences as written");
@@ -415,9 +495,9 @@ fn fmt(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
 // ---------------------------------------------------------------------------
 
 /// Every class written in a `tw!`/`tw_fmt!`/`#[tw]` literal: what the macros check.
-fn checked_classes(root: &Path) -> BTreeSet<String> {
+fn checked_classes(project: &Project) -> BTreeSet<String> {
     let mut classes = BTreeSet::new();
-    for (_, src, lits) in literal_files(root) {
+    for (_, src, lits) in literal_files(project) {
         for l in lits {
             let Some(value) = literals::value(&src[l.start..l.end]) else { continue };
             let checked = if l.format {
@@ -448,14 +528,15 @@ fn checked_classes(root: &Path) -> BTreeSet<String> {
 /// the macros checked. With `@source not` for the `.rs` files in the Tailwind
 /// input, Tailwind then generates exactly those classes and nothing for words
 /// in legacy class strings.
-fn inline(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
-    let cfg = read_config(config)?;
+fn inline(project: &Project, check: bool) -> Result<bool, String> {
+    let root = &project.root;
+    let cfg = read_config(&project.config)?;
     let out = cfg
         .get("inline")
         .and_then(|v| v.as_str())
         .ok_or("set \"inline\": \"path/to/tw-inline.css\" in tailwind-typed.json")?;
     let out = root.join(out);
-    let classes = checked_classes(root);
+    let classes = checked_classes(project);
     // Tailwind expands braces in `@source inline("…")` (`p-{2,4}`), so a class
     // with a brace would be generated as some other class, or not parse.
     let braces: Vec<&str> = classes.iter().filter(|c| c.contains(['{', '}'])).map(String::as_str).collect();
@@ -486,15 +567,16 @@ fn inline(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
 // ---------------------------------------------------------------------------
 
 /// Legacy CSS classes that no source file spells out, outside tw! literals.
-fn dead(config: &Path, root: &Path) -> Result<bool, String> {
+fn dead(project: &Project) -> Result<bool, String> {
+    let config = &project.config;
     let legacy: Vec<String> = serde_json::from_str(&generator::query(config, "--legacy-classes", "")?)
         .map_err(|e| format!("unexpected --legacy-classes output: {e}"))?;
     let mut unused: std::collections::HashSet<&str> = legacy.iter().map(String::as_str).collect();
     // Legacy classes the manifest lets tw! literals use (`allow_legacy_classes`).
     let in_tw: std::collections::HashSet<String> =
-        load_manifest(config, root)?.map(|m| m.legacy_classes.into_iter().collect()).unwrap_or_default();
+        load_manifest(config)?.map(|m| m.legacy_classes.into_iter().collect()).unwrap_or_default();
     // Anywhere under the root, nested projects included: a use is a use.
-    for path in files_under(root, &["rs", "html", "js", "mjs", "ts", "jsx", "tsx"], true) {
+    for path in project.files(&["rs", "html", "js", "mjs", "ts", "jsx", "tsx"], true) {
         let Ok(mut src) = std::fs::read_to_string(&path) else { continue };
         if path.extension().is_some_and(|e| e == "rs")
             && (src.contains("tw!") || src.contains("tw_fmt!") || src.contains("#[tw("))
@@ -542,10 +624,10 @@ fn dead(config: &Path, root: &Path) -> Result<bool, String> {
 
 /// rsx `class:` strings nothing checks (also in the branches of a conditional
 /// value), and `unchecked(…)` uses. Fails when there is a raw class string.
-fn lint(root: &Path) -> Result<bool, String> {
+fn lint(project: &Project) -> Result<bool, String> {
     let mut raw = 0;
     let mut unchecked = 0;
-    for path in sources(root, &["rs"]) {
+    for path in project.sources(&["rs"]) {
         let Ok(src) = std::fs::read_to_string(&path) else { continue };
         if !src.contains("class") && !src.contains("unchecked") {
             continue;
@@ -566,13 +648,13 @@ fn lint(root: &Path) -> Result<bool, String> {
         for r in &found {
             println!(
                 "{}:{}: unchecked class string {}",
-                rel(root, &path),
+                project.rel(&path),
                 line_of(&src, r.start),
                 &src[r.start..r.end]
             );
         }
         for at in &calls {
-            println!("{}:{}: note: unchecked(…)", rel(root, &path), line_of(&src, *at));
+            println!("{}:{}: note: unchecked(…)", project.rel(&path), line_of(&src, *at));
         }
         raw += found.len();
         unchecked += calls.len();
@@ -626,11 +708,12 @@ fn wrappable(src: &str, attr: &literals::Attribute, error: impl Fn(&str) -> Opti
 /// (in every branch of a conditional value), importing `tw` where the file
 /// doesn't. Strings with `{…}` (rsx formatting) or that fail the check are
 /// listed and left alone, with the other strings of their attribute.
-fn migrate(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
-    let manifest = load_manifest(config, root)?.ok_or("no manifest yet; run `cargo tw manifest` first")?;
+fn migrate(project: &Project, check: bool) -> Result<bool, String> {
+    let manifest = load_manifest(&project.config)?.ok_or("no manifest yet; run `cargo tw manifest` first")?;
     let error = |v: &str| tailwind_typed_core::check(&manifest, v).first().map(|d| d.message.clone());
     let (mut wrapped, mut left) = (0, 0);
-    for path in sources(root, &["rs"]) {
+    let mut edited = Vec::new();
+    for path in project.sources(&["rs"]) {
         let Ok(src) = std::fs::read_to_string(&path) else { continue };
         if !src.contains("class") {
             continue;
@@ -643,14 +726,18 @@ fn migrate(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
                     for r in &attr.literals {
                         let token = &src[r.clone()];
                         if check {
-                            println!("{}:{}: can be wrapped in tw!: {token}", rel(root, &path), line_of(&src, r.start));
+                            println!(
+                                "{}:{}: can be wrapped in tw!: {token}",
+                                project.rel(&path),
+                                line_of(&src, r.start)
+                            );
                         }
                         edits.push((r.clone(), format!("tw!({token})")));
                     }
                 }
                 Err(reasons) => {
                     for (r, why) in attr.literals.iter().zip(reasons) {
-                        println!("{}:{}: left as is: {why}", rel(root, &path), line_of(&src, r.start));
+                        println!("{}:{}: left as is: {why}", project.rel(&path), line_of(&src, r.start));
                         left += 1;
                     }
                 }
@@ -675,10 +762,69 @@ fn migrate(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
             out.insert_str(at, line);
         }
         std::fs::write(&path, out).map_err(at(&path))?;
-        println!("wrapped {} class string(s) in {}", edits.len(), rel(root, &path));
+        println!("wrapped {} class string(s) in {}", edits.len(), project.rel(&path));
+        edited.push(path);
     }
     eprintln!("{wrapped} class string(s) {}, {left} left as is", if check { "can be wrapped" } else { "wrapped" });
+    // The wrapped strings need the `tw!` macro: say which crates can't name it yet.
+    let missing = if edited.is_empty() {
+        Vec::new()
+    } else {
+        cargo_metadata(&project.root).map(|m| without_dependency(&m, &edited)).unwrap_or_default()
+    };
+    if !missing.is_empty() {
+        eprintln!(
+            "\n{} crate(s) now use `tw!` without depending on `tailwind-typed`; add it \
+             (with features = [\"dioxus\"] for rsx) to:",
+            missing.len()
+        );
+        for (name, manifest) in &missing {
+            eprintln!("  {} ({name})", project.rel(manifest));
+        }
+    }
     Ok(!(check && wrapped > 0))
+}
+
+/// `cargo metadata` for the workspace that `dir` is in, without its dependencies' packages.
+fn cargo_metadata(dir: &Path) -> Option<serde_json::Value> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = std::process::Command::new(cargo)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(dir)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+/// The workspace packages (name, `Cargo.toml`) that own one of `files` and
+/// have no `tailwind-typed` dependency of any kind. `metadata` is
+/// `cargo metadata`'s output; a file belongs to the package whose directory
+/// is nearest above it.
+fn without_dependency(metadata: &serde_json::Value, files: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    const CRATE: &str = "tailwind-typed";
+    // (directory, name, Cargo.toml, depends on tailwind-typed)
+    let packages: Vec<(PathBuf, &str, PathBuf, bool)> = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let manifest = PathBuf::from(p["manifest_path"].as_str()?);
+            let dir = canonical(manifest.parent()?).ok()?;
+            let name = p["name"].as_str()?;
+            let depends = name == CRATE || p["dependencies"].as_array()?.iter().any(|d| d["name"] == CRATE);
+            Some((dir, name, manifest, depends))
+        })
+        .collect();
+    let mut missing = BTreeSet::new();
+    for file in files {
+        let owner = packages.iter().filter(|p| file.starts_with(&p.0)).max_by_key(|p| p.0.components().count());
+        if let Some((_, name, manifest, false)) = owner {
+            missing.insert((name.to_string(), manifest.clone()));
+        }
+    }
+    missing.into_iter().collect()
 }
 
 /// The `use tailwind_typed::tw;` line to insert into `src`, and where: after
@@ -736,7 +882,7 @@ fn init(config: Option<PathBuf>, input: Option<PathBuf>) -> Result<bool, String>
         Some(input) => input,
         None => {
             // The stylesheet that imports Tailwind.
-            let found: Vec<PathBuf> = sources(&dir, &["css"])
+            let found: Vec<PathBuf> = files_under(&dir, &["css"], false)
                 .into_iter()
                 .filter(|p| {
                     std::fs::read_to_string(p)
@@ -759,9 +905,12 @@ fn init(config: Option<PathBuf>, input: Option<PathBuf>) -> Result<bool, String>
     };
     let input = canonical(&input)?;
     let input = rel(&dir, &input).replace('\\', "/");
+    // The Tailwind the project has installed, if npm installed one.
+    let installed = installed_tailwind(&dir);
+    let version = installed.as_deref().unwrap_or(generator::pinned_version());
     let cfg = format!(
         "{{\n  \"tailwind_version\": {},\n  \"input\": {},\n  \"legacy\": [],\n  \"bans\": {{ \"variants\": {{}}, \"utilities\": {{}} }}\n}}\n",
-        serde_json::Value::from(generator::pinned_version()),
+        serde_json::Value::from(version),
         serde_json::Value::from(input)
     );
     std::fs::write(&config, cfg).map_err(at(&config))?;
@@ -770,14 +919,29 @@ fn init(config: Option<PathBuf>, input: Option<PathBuf>) -> Result<bool, String>
     if !generator::run(&config, &[])? {
         return Ok(false);
     }
+    let version = match installed {
+        Some(_) => {
+            format!("\"tailwind_version\" is {version}, from node_modules: change it if your build uses another")
+        }
+        None => format!("set \"tailwind_version\" to the Tailwind your build uses (now {version})"),
+    };
     println!(
         "\nnext:\n  \
-         - set \"tailwind_version\" to the Tailwind your build uses (now {})\n  \
+         - {version}\n  \
+         - other CSS loaded beside Tailwind (an existing stylesheet)? list the compiled file in \"legacy\", \
+         so `tw!` reports the classes it changes\n  \
          - add `tailwind-typed` to your crates (features = [\"dioxus\"] for rsx)\n  \
-         - in CI: `cargo tw check`",
-        generator::pinned_version()
+         - in CI: `cargo tw check`"
     );
     Ok(true)
+}
+
+/// The version of the `tailwindcss` package installed for `dir`: the nearest
+/// `node_modules/tailwindcss` in `dir` or its parents, if it is Tailwind 4.
+fn installed_tailwind(dir: &Path) -> Option<String> {
+    let package = dir.ancestors().map(|d| d.join("node_modules/tailwindcss/package.json")).find(|p| p.is_file())?;
+    let package: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(package).ok()?).ok()?;
+    package["version"].as_str().filter(|v| v.starts_with("4.")).map(str::to_string)
 }
 
 /// The versions of `package` in a `Cargo.lock`'s text.
@@ -853,16 +1017,17 @@ fn versions_match(root: &Path) -> bool {
 /// Every check, for CI: the lockfile's `tailwind-typed` goes with this tool,
 /// the manifest is fresh, literals are sorted, the inline file is current (if
 /// configured), and with `"lint": true` no class string goes unchecked.
-fn check_all(config: &Path, root: &Path) -> Result<bool, String> {
+fn check_all(project: &Project) -> Result<bool, String> {
+    let config = &project.config;
     let cfg = read_config(config)?;
-    let mut ok = versions_match(root);
+    let mut ok = versions_match(&project.root);
     ok &= generator::run(config, &["--check"])?;
-    ok &= fmt(config, root, true)?;
+    ok &= fmt(project, true)?;
     if cfg.get("inline").is_some() {
-        ok &= inline(config, root, true)?;
+        ok &= inline(project, true)?;
     }
     if cfg.get("lint").and_then(|v| v.as_bool()) == Some(true) {
-        ok &= lint(root)?;
+        ok &= lint(project)?;
     }
     Ok(ok)
 }
@@ -871,23 +1036,78 @@ fn check_all(config: &Path, root: &Path) -> Result<bool, String> {
 mod tests {
     use super::{compare_versions, locked_versions, parse_args, runs, tw_import_at, wrappable, Args, Cli, Versions};
 
-    #[test]
-    fn a_nested_config_is_another_project() {
-        let root = std::env::temp_dir().join(format!("cargo-tw-nested-{}", std::process::id()));
+    /// A fresh directory tree: `files` are (path, content). Canonical.
+    fn tree(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("cargo-tw-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for dir in ["src", "app/src"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
-            std::fs::write(root.join(dir).join("lib.rs"), "").unwrap();
+        for (path, content) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
         }
-        std::fs::write(root.join(super::CONFIG_FILE), "{}").unwrap();
-        std::fs::write(root.join("app").join(super::CONFIG_FILE), "{}").unwrap();
-        let names = |files: Vec<std::path::PathBuf>| -> Vec<String> {
-            files.iter().map(|p| super::rel(&root, p).replace('\\', "/")).collect()
+        super::canonical(&root).unwrap()
+    }
+
+    #[test]
+    fn a_project_has_its_directory_and_what_links_to_it() {
+        let root = tree(
+            "projects",
+            &[
+                ("Cargo.toml", "[workspace]\nmembers = []\n"),
+                ("tailwind-typed.json", "{}"),
+                ("src/lib.rs", ""),
+                // a nested config is another project
+                ("app/tailwind-typed.json", "{}"),
+                ("app/src/lib.rs", ""),
+                // crates that are compiled into the app only
+                ("pages/tailwind-typed.json", r#"{ "project": "../app" }"#),
+                ("pages/cart/src/lib.rs", ""),
+                ("other/tailwind-typed.json", r#"{ "project": "../elsewhere" }"#),
+            ],
+        );
+        let project = |config: &str| super::Project::new(root.join(config)).unwrap();
+        let names = |p: &super::Project, files: Vec<std::path::PathBuf>| -> Vec<String> {
+            files.iter().map(|f| p.rel(f).replace('\\', "/")).collect()
         };
-        assert_eq!(names(super::sources(&root, &["rs"])), ["src/lib.rs"]);
-        assert_eq!(names(super::files_under(&root, &["rs"], true)), ["app/src/lib.rs", "src/lib.rs"]);
-        // the nested project, run from its own directory, has its files
-        assert_eq!(names(super::sources(&root.join("app"), &["rs"])), ["app/src/lib.rs"]);
+        let top = project("tailwind-typed.json");
+        assert_eq!(names(&top, top.sources(&["rs"])), ["src/lib.rs"]);
+        assert_eq!(names(&top, top.files(&["rs"], true)), ["app/src/lib.rs", "pages/cart/src/lib.rs", "src/lib.rs"]);
+        // The app, from its own directory: its files and the linked crates'.
+        let app = project("app/tailwind-typed.json");
+        assert_eq!(app.linked, [root.join("pages")]);
+        assert_eq!(names(&app, app.sources(&["rs"])), ["src/lib.rs", "../pages/cart/src/lib.rs"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn finds_the_crates_that_lack_the_dependency() {
+        let root = tree(
+            "deps",
+            &[("a/src/lib.rs", ""), ("a/nested/src/lib.rs", ""), ("b/src/x.rs", ""), ("c/src/lib.rs", "")],
+        );
+        let package = |name: &str, dir: &str, deps: &[&str]| {
+            serde_json::json!({
+                "name": name,
+                "manifest_path": root.join(dir).join("Cargo.toml"),
+                "dependencies": deps.iter().map(|d| serde_json::json!({ "name": d, "kind": null })).collect::<Vec<_>>(),
+            })
+        };
+        let metadata = serde_json::json!({ "packages": [
+            package("a", "a", &["serde"]),
+            package("nested", "a/nested", &["tailwind-typed"]),
+            package("b", "b", &["tailwind-typed", "serde"]),
+            package("c", "c", &[]),
+            package("untouched", "d", &[]),
+        ]});
+        let files: Vec<_> =
+            ["a/src/lib.rs", "a/nested/src/lib.rs", "b/src/x.rs", "c/src/lib.rs", "c/src/lib.rs", "loose.rs"]
+                .iter()
+                .map(|f| root.join(f))
+                .collect();
+        assert_eq!(
+            super::without_dependency(&metadata, &files),
+            [("a".to_string(), root.join("a/Cargo.toml")), ("c".to_string(), root.join("c/Cargo.toml"))]
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

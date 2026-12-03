@@ -143,6 +143,8 @@ fn rejects_undefined_variables() {
     rejects("p-(--space-10)", "--space-10", "undefined CSS variable `--space-10`");
     rejects("p-(--spcae-100)", "--spcae-100", "did you mean `--space-100`");
     rejects("w-[calc(var(--nope)*2)]", "--nope", "undefined");
+    // no near name: it may be a variable that CSS never sets
+    rejects("[zoom:var(--print-zoom)]", "--print-zoom", "list it in \"extra_vars\"");
     // defined on some element only: still defined
     accepts("h-(--size)");
 }

@@ -708,8 +708,8 @@ fn check_literal(
     }
 }
 
-/// An item that makes cargo rebuild the crate when the manifest or one of its
-/// inputs changes, emitted once per crate (it costs compile time: rustc reads
+/// An item that makes cargo rebuild the crate when the manifest, one of its
+/// inputs or the link to its project changes, emitted once per crate (it costs compile time: rustc reads
 /// the files). include_bytes! in an unused fn: cargo tracks the file, but a
 /// non-generic fn body isn't encoded in the rlib and is never linked, so the
 /// bytes reach neither the rlib nor the binary. (A `const _` put them into
@@ -724,7 +724,9 @@ fn track_manifest(m: &Loaded) -> proc_macro2::TokenStream {
     }
     let dir = m.path.parent().map(PathBuf::from).unwrap_or_default();
     // Inputs that don't exist (a legacy stylesheet not built yet) can't be included.
+    // The link decides which manifest it is: a change to it is one too.
     let paths = std::iter::once(m.path.clone())
+        .chain(m.link.clone())
         .chain(m.input_paths().map(|rel| dir.join(rel)).filter(|p| p.is_file()))
         .map(|p| p.to_string_lossy().into_owned());
     quote! {
@@ -767,6 +769,8 @@ fn report_inline(lit: &LitStr, value: &str, d: &Diagnostic, inline_in: Option<&L
 /// The manifest and where it was read from.
 struct Loaded {
     path: PathBuf,
+    /// The `tailwind-typed.json` that links the crate to the manifest's project, if one does.
+    link: Option<PathBuf>,
     manifest: Arc<Manifest>,
 }
 
@@ -803,7 +807,7 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
     static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
     let mtime = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified());
     let load = || -> Result<Loaded, String> {
-        let path = find_manifest()?;
+        let (path, link) = find_manifest()?;
         let modified = mtime(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let dir = path.parent().map(PathBuf::from).unwrap_or_default();
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -836,7 +840,7 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
                 c.stale.join(", ")
             ));
         }
-        Ok(Loaded { path, manifest: c.manifest.clone() })
+        Ok(Loaded { path, link, manifest: c.manifest.clone() })
     };
     load().map_err(|e| {
         // A missing or unreadable manifest fails every call the same way: in
@@ -865,19 +869,30 @@ fn one_compile_per_process() -> bool {
     })
 }
 
+/// The manifest to check against, and the link that led to it (if one did):
 /// `$TAILWIND_TYPED_MANIFEST` (relative to the crate being compiled), else the
-/// nearest `tw-manifest.json` in the crate's directory or one of its parents.
-fn find_manifest() -> Result<PathBuf, String> {
+/// manifest of the crate's project, which the nearest `tailwind-typed.json` or
+/// `tw-manifest.json` in the crate's directory or its parents decides.
+fn find_manifest() -> Result<(PathBuf, Option<PathBuf>), String> {
     let crate_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|_| "CARGO_MANIFEST_DIR is not set")?);
     if let Ok(p) = std::env::var(MANIFEST_ENV) {
         let p = crate_dir.join(p);
-        return if p.is_file() { Ok(p) } else { Err(format!("{MANIFEST_ENV}={} does not exist", p.display())) };
+        return if p.is_file() { Ok((p, None)) } else { Err(format!("{MANIFEST_ENV}={} does not exist", p.display())) };
     }
-    crate_dir.ancestors().map(|d| d.join(MANIFEST_FILE)).find(|p| p.is_file()).ok_or_else(|| {
-        format!(
+    match tailwind_typed_core::project::project_of(&crate_dir)? {
+        Some(p) if p.manifest.is_file() => Ok((p.manifest, p.link)),
+        Some(p) => {
+            let config = p.config.expect("a manifest found without a config exists");
+            let linked = p.link.map(|l| format!(" ({} links this crate to it)", l.display())).unwrap_or_default();
+            Err(format!(
+                "the project of {}{linked} has no manifest yet; run `cargo tw manifest` in its directory",
+                config.display()
+            ))
+        }
+        None => Err(format!(
             "no {MANIFEST_FILE} found in {} or its parents; run `cargo tw init` in your project root to set up \
              tailwind-typed (or `cargo tw manifest` if tailwind-typed.json exists), or set {MANIFEST_ENV}",
             crate_dir.display()
-        )
-    })
+        )),
+    }
 }
