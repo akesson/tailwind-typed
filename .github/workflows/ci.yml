@@ -78,3 +78,46 @@ jobs:
           F=crates/tailwind-typed-core/tests/fixture
           cat $F/corpus.txt $F/variants.txt | node generator/tw-manifest.mjs $F/tailwind-typed.json --resolve > /tmp/exact.json
           diff -q $F/exact.json /tmp/exact.json
+
+  # The checker against other Tailwind versions a project can pin (`tailwind_version`):
+  # a manifest and real answers generated with that version, compared by tests/exact.rs.
+  tailwind-versions:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tailwind: ["4.1.18", "4.2.4", "4.3.5"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Tailwind ${{ matrix.tailwind }}
+        working-directory: generator
+        run: npm install --no-save --no-audit --no-fund "tailwindcss@${{ matrix.tailwind }}" "@tailwindcss/oxide@${{ matrix.tailwind }}" postcss postcss-selector-parser
+      - name: Generate manifest and real answers
+        run: |
+          F=crates/tailwind-typed-core/tests/fixture
+          sed 's/"tailwind_version": "[^"]*"/"tailwind_version": "${{ matrix.tailwind }}"/; 1s|{|{ "manifest": "/tmp/tw-manifest.json",|' \
+            $F/tailwind-typed.json > $F/tailwind-typed.ci.json
+          node generator/tw-manifest.mjs $F/tailwind-typed.ci.json
+          cat $F/corpus.txt $F/variants.txt | node generator/tw-manifest.mjs $F/tailwind-typed.ci.json --resolve > /tmp/exact.json
+      - run: cargo test -p tailwind-typed-core --test exact
+        env:
+          TW_EXACT_MANIFEST: /tmp/tw-manifest.json
+          TW_EXACT_JSON: /tmp/exact.json
+
+  # cargo-tw and the checker on Windows (paths, line endings, npm.cmd).
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p tailwind-typed-core -p cargo-tw
+      - run: cargo run -p cargo-tw -- tw manifest --check --config crates/tailwind-typed-core/tests/fixture/tailwind-typed.json

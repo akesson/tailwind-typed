@@ -120,6 +120,18 @@ pub fn check_classes(m: &Manifest, input: &str) -> Checked {
         let c = parse_candidate(token);
         let mut ok = true;
 
+        // `group`, `peer/item`: markers that `group-*:`/`peer-*:` variants select on.
+        // Tailwind generates nothing for them, so they set nothing.
+        if let Some(name) = marker(m, token) {
+            if name.is_some_and(|n| n.is_empty() || n.contains(['/', ':'])) {
+                d(0, whole, format!("`{token}`: the name after `/` must be a plain word, like `group/item`"));
+            }
+            continue;
+        }
+        if c.variants.is_empty() && !c.important && m.legacy_classes.iter().any(|l| l == token) {
+            continue;
+        }
+
         for &(off, v) in &c.variants {
             if let Err(msg) = check_variant(m, v) {
                 d(off, off + v.len(), msg);
@@ -533,12 +545,13 @@ fn variant_ok(m: &Manifest, v: &str) -> bool {
         }
         let ok = if info.kind == "compound" {
             child_variant_ok(m, info, rest)
-        } else if rest.starts_with('[') {
-            info.arbitrary && rest.ends_with(']')
+        } else if let Some(inner) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            info.arbitrary && (!info.attr || attr_selector_ok(&decode_arbitrary(inner)))
         } else {
-            info.values.iter().any(|x| x == rest)
-                || (info.bare_word && !rest.contains(['[', ']', '(', ')']))
-                || (info.bare_number && is_digits(rest))
+            let bare = info.values.iter().any(|x| x == rest)
+                || (info.bare_word && !rest.contains(['[', ']', '(', ')']) && (info.bare_at || !rest.contains('@')))
+                || (info.bare_number && is_digits(rest));
+            bare && (!info.attr || info.values.iter().any(|x| x == rest) || attr_selector_ok(rest))
         };
         if ok {
             return true;
@@ -571,6 +584,60 @@ fn child_variant_ok(m: &Manifest, parent: &VariantInfo, child: &str) -> bool {
         Some(n) => parent.children.iter().any(|c| c == n) && variant_ok(m, child),
         None => false,
     }
+}
+
+/// A `group`/`peer` marker class and its name: `Some(None)` for `group`,
+/// `Some(Some("item"))` for `group/item`. These are the compound variants that
+/// take a name (`group-hover/item:`).
+fn marker<'a>(m: &Manifest, token: &'a str) -> Option<Option<&'a str>> {
+    let (root, name) = match token.split_once('/') {
+        Some((r, n)) => (r, Some(n)),
+        None => (token, None),
+    };
+    m.variants.iter().any(|v| v.kind == "compound" && v.named && v.name == root).then_some(name)
+}
+
+/// `[data-VALUE]` is a valid attribute selector (Tailwind 4.3 checks this for
+/// `data-*` and `aria-*`): a name, optionally an operator and a value, and a
+/// case flag after a quoted or unquoted value.
+fn attr_selector_ok(value: &str) -> bool {
+    let name_end = value.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(value.len());
+    let rest = value[name_end..].trim_start();
+    if rest.is_empty() {
+        return name_end == value.len();
+    }
+    let Some(rest) = ["~=", "|=", "^=", "$=", "*=", "="].iter().find_map(|op| rest.strip_prefix(op)) else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let after = match rest.chars().next() {
+        Some(q @ ('"' | '\'')) => {
+            let mut chars = rest[1..].char_indices();
+            let mut end = None;
+            while let Some((i, ch)) = chars.next() {
+                match ch {
+                    '\\' => {
+                        chars.next();
+                    }
+                    _ if ch == q => {
+                        end = Some(i + 2);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            match end {
+                Some(e) => &rest[e..],
+                None => return false,
+            }
+        }
+        _ => {
+            let e = rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '[' | ']')).unwrap_or(rest.len());
+            &rest[e..]
+        }
+    };
+    let flag = after.trim();
+    flag.is_empty() || (after.starts_with(char::is_whitespace) && matches!(flag, "i" | "I" | "s" | "S"))
 }
 
 fn banned_variant<'a>(m: &'a Manifest, v: &str) -> Option<(&'a str, &'a str)> {
@@ -755,4 +822,21 @@ fn levenshtein(a: &str, b: &str) -> usize {
         prev = cur;
     }
     prev[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attr_selector_ok;
+
+    /// Tailwind 4.3's answers for `data-[…]` (see tests/fixture/variants.txt).
+    #[test]
+    fn attribute_selectors() {
+        for ok in ["x", "a=b", "a=\"b c\"", "a=b i", "a~=b", "a^=\"x\"", "open=", "=x", "a=\"b\" s", "a = b", "a=\"]\""]
+        {
+            assert!(attr_selector_ok(ok), "{ok}");
+        }
+        for bad in ["a b", ".x", "@x", "a.b", "a=\"b\" x", "a=b\"", "&:hover"] {
+            assert!(!attr_selector_ok(bad), "{bad}");
+        }
+    }
 }

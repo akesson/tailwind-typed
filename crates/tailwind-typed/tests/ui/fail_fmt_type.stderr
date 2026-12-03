@@ -8,21 +8,13 @@ error[E0277]: `String` is not a checked class list
   |             a tw_fmt! placeholder must be a checked class list
   |
   = help: the trait `TwClasses` is not implemented for `String`
-  = note: use tw!("…"), a #[derive(TwVariant)] enum, an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere
-help: the following other types implement trait `TwClasses`
- --> src/lib.rs
-  |
-  | impl TwClasses for Tw {
-  | ^^^^^^^^^^^^^^^^^^^^^ `Tw`
-...
-  | impl<T: TwClasses + ?Sized> TwClasses for &T {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&T`
-...
-  | impl<T: TwClasses> TwClasses for Option<T> {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<T>`
-...
-  | impl TwClasses for Unchecked<'_> {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Unchecked<'_>`
+  = note: use a string literal, tw!("…"), a #[derive(TwVariant)] enum, a TwString from tw_fmt!, an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere
+  = help: the following other types implement trait `TwClasses`:
+            &T
+            Option<T>
+            Tw
+            TwString
+            Unchecked<'_>
 note: required by a bound in `main::__tw_check`
  --> tests/ui/fail_fmt_type.rs:5:13
   |
@@ -31,34 +23,26 @@ note: required by a bound in `main::__tw_check`
   = note: this error originates in the macro `tw_fmt` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `str` is not a checked class list
- --> tests/ui/fail_fmt_type.rs:6:13
+ --> tests/ui/fail_fmt_type.rs:7:13
   |
-6 |     let _ = tw_fmt!("flex {}", "w-full");
-  |             ^^^^^^^^---------^^^^^^^^^^^
+7 |     let _ = tw_fmt!("flex {}", built);
+  |             ^^^^^^^^---------^^^^^^^^
   |             |       |
   |             |       required by a bound introduced by this call
   |             a tw_fmt! placeholder must be a checked class list
   |
   = help: the trait `TwClasses` is not implemented for `str`
-  = note: use tw!("…"), a #[derive(TwVariant)] enum, an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere
-help: the following other types implement trait `TwClasses`
- --> src/lib.rs
-  |
-  | impl TwClasses for Tw {
-  | ^^^^^^^^^^^^^^^^^^^^^ `Tw`
-...
-  | impl<T: TwClasses + ?Sized> TwClasses for &T {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&T`
-...
-  | impl<T: TwClasses> TwClasses for Option<T> {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Option<T>`
-...
-  | impl TwClasses for Unchecked<'_> {
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Unchecked<'_>`
+  = note: use a string literal, tw!("…"), a #[derive(TwVariant)] enum, a TwString from tw_fmt!, an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere
+  = help: the following other types implement trait `TwClasses`:
+            &T
+            Option<T>
+            Tw
+            TwString
+            Unchecked<'_>
   = note: required for `&str` to implement `TwClasses`
 note: required by a bound in `main::__tw_check`
- --> tests/ui/fail_fmt_type.rs:6:13
+ --> tests/ui/fail_fmt_type.rs:7:13
   |
-6 |     let _ = tw_fmt!("flex {}", "w-full");
-  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__tw_check`
+7 |     let _ = tw_fmt!("flex {}", built);
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `__tw_check`
   = note: this error originates in the macro `tw_fmt` (in Nightly builds, run with -Z macro-backtrace for more info)

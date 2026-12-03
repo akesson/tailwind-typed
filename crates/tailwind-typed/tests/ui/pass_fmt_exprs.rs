@@ -28,7 +28,11 @@ fn main() {
         calls.set(calls.get() + 1);
         Some(tw!("w-full"))
     };
-    let _ = tw_fmt!("{0} p-2 {x}", next(), x = next());
+    let other = || {
+        calls.set(calls.get() + 1);
+        Some(tw!("h-full"))
+    };
+    let _ = tw_fmt!("{0} p-2 {x}", next(), x = other());
     let _ = tw_fmt!("{0} {}", tw!("flex"));
     let _ = tw_fmt!("p-2 {x} {x}", x = None::<Tw>);
     let twice = tw_fmt!("{0} p-2 {0}", next());

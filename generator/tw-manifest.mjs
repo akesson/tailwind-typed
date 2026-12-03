@@ -21,9 +21,10 @@ import selectorParser from 'postcss-selector-parser'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 
 const require = createRequire(import.meta.url)
-const MANIFEST_VERSION = 2
+const MANIFEST_VERSION = 3
 
 const args = process.argv.slice(2)
 const flags = new Set(args.filter((a) => a.startsWith('--')))
@@ -39,13 +40,52 @@ if (config.tailwind_version && config.tailwind_version !== twVersion) {
 }
 
 const inputPath = resolvePath(config.input)
+const outPath = resolvePath(config.manifest ?? 'tw-manifest.json')
+
+// Every project file the manifest is derived from, so the macro can tell when
+// the manifest is stale. Files from node_modules belong to a package version
+// (and the pinned Tailwind), not to the project. `inline` is excluded: it
+// lists the checked classes, which never changes what the manifest says.
+const inputs = new Set()
+const inlinePath = config.inline ? resolvePath(config.inline) : null
+const track = (file) => {
+  const abs = path.resolve(file)
+  if (!abs.split(path.sep).includes('node_modules') && abs !== inlinePath) inputs.add(abs)
+}
+track(configPath)
+track(inputPath)
+
+// `@import "pkg"` / `@plugin "pkg"` resolve from the importing file, like a bundler.
+const isPath = (id) => id.startsWith('.') || path.isAbsolute(id)
+function resolveCss(id, base) {
+  if (id === 'tailwindcss') return require.resolve('tailwindcss/index.css')
+  if (id.startsWith('tailwindcss/')) return require.resolve(id)
+  if (isPath(id)) return path.resolve(base, id)
+  const req = createRequire(path.join(base, 'noop.js'))
+  const [scope, name, ...rest] = id.split('/')
+  const pkg = id.startsWith('@') ? `${scope}/${name}` : scope
+  if ((id.startsWith('@') ? rest : [name, ...rest].filter(Boolean)).length === 0) {
+    try {
+      const pkgJson = req.resolve(`${pkg}/package.json`)
+      const style = JSON.parse(fs.readFileSync(pkgJson, 'utf8')).style
+      if (style) return path.resolve(path.dirname(pkgJson), style)
+    } catch {}
+  }
+  return req.resolve(id)
+}
 const loadOptions = {
   base: path.dirname(inputPath),
   async loadStylesheet(id, base) {
-    const file = id === 'tailwindcss' ? require.resolve('tailwindcss/index.css')
-      : id.startsWith('tailwindcss/') ? require.resolve(id)
-      : path.resolve(base, id)
-    return { content: fs.readFileSync(file, 'utf8'), base: path.dirname(file) }
+    const file = resolveCss(id, base)
+    track(file)
+    return { path: file, content: fs.readFileSync(file, 'utf8'), base: path.dirname(file) }
+  },
+  // `@plugin "…"` and `@config "…"` (JavaScript)
+  async loadModule(id, base) {
+    const file = isPath(id) ? path.resolve(base, id) : createRequire(path.join(base, 'noop.js')).resolve(id)
+    track(file)
+    const mod = await import(pathToFileURL(file).href)
+    return { path: file, module: mod.default ?? mod, base: path.dirname(file) }
   },
 }
 const inputCss = fs.readFileSync(inputPath, 'utf8')
@@ -62,18 +102,26 @@ function decls(candidate) {
   if (!css) return null
   const out = []
   const root = postcss.parse(css)
-  for (const node of root.nodes) {
-    if (node.type !== 'rule') continue // @property, @keyframes
-    const walk = (n, ctx) => {
-      for (const c of n.nodes ?? []) {
-        if (c.type === 'decl') {
-          out.push({ key: ctx.length ? `${ctx.join(' ')}{${c.prop}}` : c.prop, prop: c.prop, value: c.value, important: !!c.important })
-        } else if (c.type === 'rule') walk(c, [...ctx, c.selector.replace(/\s+/g, ' ')])
-        else if (c.type === 'atrule') walk(c, [...ctx, `@${c.name} ${c.params}`.trim()])
-      }
+  const atRule = (c) => `@${c.name} ${c.params}`.trim()
+  // Inside the candidate's own rule: nested rules and at-rules are context.
+  const walk = (n, ctx) => {
+    for (const c of n.nodes ?? []) {
+      if (c.type === 'decl') {
+        out.push({ key: ctx.length ? `${ctx.join(' ')}{${c.prop}}` : c.prop, prop: c.prop, value: c.value, important: !!c.important })
+      } else if (c.type === 'rule') walk(c, [...ctx, c.selector.replace(/\s+/g, ' ')])
+      else if (c.type === 'atrule') walk(c, [...ctx, atRule(c)])
     }
-    walk(node, [])
   }
+  // Outside it: Tailwind 4.1 nests variant at-rules in the rule
+  // (`.md\:flex { @media … { … } }`), 4.2+ hoists them around it
+  // (`@media … { .md\:flex { … } }`). Both give the key `@media …{display}`.
+  const outer = (n, ctx) => {
+    for (const c of n.nodes ?? []) {
+      if (c.type === 'rule') walk(c, ctx)
+      else if (c.type === 'atrule' && !/^(property|keyframes|-\w+-keyframes)$/.test(c.name)) outer(c, [...ctx, atRule(c)])
+    }
+  }
+  outer(root, [])
   return out
 }
 
@@ -123,6 +171,7 @@ const readVars = new Set() // custom properties some legacy rule reads with var(
 const legacySimple = new Map() // class -> Map(prop -> {value, important})
 const legacyOther = new Map() // class -> [{selector, decls}] for every other selector that matches elements with it
 for (const file of config.legacy ?? []) {
+  track(resolvePath(file))
   const root = postcss.parse(fs.readFileSync(resolvePath(file), 'utf8'), { from: file })
   root.walkDecls((d) => { for (const [, v] of d.value.matchAll(/var\(\s*(--[\w-]+)/g)) readVars.add(v) })
   root.walkRules((rule) => {
@@ -196,6 +245,13 @@ for (const [name, meta] of ds.getClassList()) {
 function rootsOf(name) {
   const n = name.replace(/^-/, '')
   return functionalRoots.filter((r) => n.startsWith(r + '-'))
+}
+
+// Static utilities getClassList() leaves out (deprecated ones: `break-words` in 4.3).
+for (const name of ds.utilities.keys('static')) {
+  if (classes[name] !== undefined) continue
+  const p = props(name)
+  if (p !== null) classes[name] = p * 2 + (ok(`${name}/50`) ? 1 : 0)
 }
 
 const classNames = Object.keys(classes)
@@ -283,6 +339,10 @@ const variants = ds.getVariants().map((v) => {
     arbitrary: v.isArbitrary && ok(`${v.name}${sep}[open]:flex`),
     // `data-open`, `supports-grid`: any bare word accepted
     bare_word: ok(`${v.name}${sep}zz:flex`),
+    // …even one with `@` (Tailwind 4.1 accepts `supports-a@b`, 4.3 doesn't)
+    bare_at: ok(`${v.name}${sep}a@b:flex`),
+    // `data-*`/`aria-*` in 4.3: the value must form a valid attribute selector
+    attr: kind === 'functional' && ok(`${v.name}${sep}[x]:flex`) && !ok(`${v.name}${sep}[.x]:flex`),
     // `nth-3`: any bare integer accepted
     bare_number: ok(`${v.name}${sep}3:flex`),
     // `group-hover/item`, `@md/sidebar`
@@ -491,9 +551,15 @@ const manifest = {
   collisions,
   // class -> emission hazard that already exists (reported by the generator, not a tw! error)
   emission,
+  // Legacy classes accepted in tw! literals (`"allow_legacy_classes": true`), when Tailwind doesn't know them.
+  legacy_classes: config.allow_legacy_classes ? legacyClasses.filter((c) => classes[c] === undefined) : [],
+  // Project files this manifest is derived from (relative to the manifest, `/`-separated) → content hash.
+  // The macro reports a stale manifest when one of them changed.
+  inputs: Object.fromEntries([...inputs].map((f) => [
+    path.relative(path.dirname(outPath), f).split(path.sep).join('/'), contentHash(f),
+  ]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
 }
-const out = JSON.stringify(manifest) + '\n'
-const outPath = resolvePath(config.manifest ?? 'tw-manifest.json')
+const out = stringify(manifest)
 if (flags.has('--check')) {
   const current = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : ''
   if (current !== out) fail(`${path.relative(process.cwd(), outPath)} is stale; regenerate it with \`cargo tw manifest\``)
@@ -507,6 +573,31 @@ if (flags.has('--check')) {
     `${variants.length} variants, ${Object.keys(vars).length} vars, ${Object.keys(collisions).length} legacy collisions, ` +
     `${Object.keys(emission).length} existing emission hazards (list them with --report), ` +
     `${(out.length / 1024).toFixed(0)} KiB`)
+}
+
+// One entry per line in every top-level map and list, so a regenerated manifest diffs and merges line by line.
+function stringify(m) {
+  const entries = Object.entries(m).map(([k, v]) => {
+    const key = JSON.stringify(k)
+    if (Array.isArray(v) && v.length) return `${key}: [\n${v.map((x) => '  ' + JSON.stringify(x)).join(',\n')}\n]`
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) {
+      return `${key}: {\n${Object.entries(v).map(([k2, v2]) => `  ${JSON.stringify(k2)}: ${JSON.stringify(v2)}`).join(',\n')}\n}`
+    }
+    return `${key}: ${JSON.stringify(v)}`
+  })
+  return `{\n${entries.join(',\n')}\n}\n`
+}
+
+// FNV-1a (32 bit) of the file with CRLF as LF, as hex: the macro computes the same
+// (tailwind-typed-core `content_hash`), so a checkout with other line endings isn't stale.
+function contentHash(file) {
+  let h = 0x811c9dc5
+  const b = fs.readFileSync(file)
+  for (let i = 0; i < b.length; i++) {
+    if (b[i] === 13 && b[i + 1] === 10) continue
+    h = Math.imul(h ^ b[i], 0x01000193) >>> 0
+  }
+  return h.toString(16).padStart(8, '0')
 }
 
 // Writes `s` and exits once it is flushed: a pipe on macOS is written

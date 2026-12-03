@@ -1,0 +1,27 @@
+error: tw! can't name `Self::` or generic consts (the value is built in a `const` item); use tw_fmt!
+         |  {Self::X} p-2
+         |  ^^^^^^^^^
+  --> tests/ui/fail_tw_consts.rs:12:23
+   |
+12 |     const Y: Tw = tw!("{Self::X} p-2");
+   |                       ^^^^^^^^^^^^^^^
+
+error: a tw! placeholder must name a `Tw` const (`{BASE}`, `{styles::CARD}`); use tw_fmt! for runtime values
+         |  {base} p-4
+         |  ^^^^^^
+  --> tests/ui/fail_tw_consts.rs:18:17
+   |
+18 |     let _ = tw!("{base} p-4");
+   |                 ^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: `p-4` conflicts with a class in `{BASE}`: both set `padding`; which one wins depends on stylesheet order
+ --> tests/ui/fail_tw_consts.rs:6:19
+  |
+6 | const A: Tw = tw!("{BASE} p-4");
+  |                   ^^^^^^^^^^^^ evaluation of `A::_` failed here
+
+error[E0080]: evaluation panicked: `{BASE}` and `{HIDE}` contain conflicting classes (same properties); which one wins depends on stylesheet order
+ --> tests/ui/fail_tw_consts.rs:7:19
+  |
+7 | const B: Tw = tw!("{BASE} {HIDE}");
+  |                   ^^^^^^^^^^^^^^^ evaluation of `B::_` failed here

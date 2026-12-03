@@ -1,4 +1,4 @@
-use tailwind_typed::{tw, tw_fmt, unchecked, Tw, TwVariant};
+use tailwind_typed::{tw, tw_fmt, unchecked, Tw, TwString, TwVariant};
 
 const BADGE: Tw = tw!("inline-flex items-center gap-(--space-100) px-(--space-200) font-(--font-weight-medium)");
 const W_FULL: Tw = tw!("w-full");
@@ -19,7 +19,7 @@ fn main() {
 
     let surface = tw!("bg-white");
     let full_width = true;
-    let s: String = tw_fmt!("{BADGE} p-2 {surface} {}", full_width.then_some(W_FULL));
+    let s = tw_fmt!("{BADGE} p-2 {surface} {}", full_width.then_some(W_FULL));
     assert_eq!(s, format!("{BADGE} p-2 bg-white w-full"));
     let none: Option<Tw> = None;
     assert_eq!(tw_fmt!("flex {none}"), "flex ");
@@ -41,14 +41,14 @@ fn main() {
 struct Styles;
 impl Styles {
     const CARD: Tw = tw!("rounded p-4");
-    fn card(&self) -> String {
+    fn card(&self) -> TwString {
         // `Self::CARD` is checked by value in an inline const block
         tw_fmt!("{Self::CARD} flex")
     }
 }
 
 #[allow(dead_code)]
-fn local_consts() -> String {
+fn local_consts() -> TwString {
     const LOCAL: Tw = tw!("gap-2");
     let _ = Styles.card();
     tw_fmt!("{LOCAL} {Styles::CARD} flex")
@@ -58,6 +58,6 @@ trait HasCls {
     const CLS: Tw;
 }
 #[allow(dead_code)]
-fn generic<T: HasCls>() -> String {
+fn generic<T: HasCls>() -> TwString {
     tw_fmt!("{T::CLS} flex")
 }

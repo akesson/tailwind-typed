@@ -1,9 +1,9 @@
 //! The `tw-manifest.json` model, written by `generator/tw-manifest.mjs`.
 
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-pub const MANIFEST_VERSION: u32 = 2;
+pub const MANIFEST_VERSION: u32 = 3;
 
 /// Index into [`Manifest::prop_sets`].
 pub type PropSet = u32;
@@ -38,6 +38,13 @@ pub struct Manifest {
     /// the sources spell the class outside `tw!`. Repo-level, not a `tw!` error.
     #[serde(default)]
     pub emission: HashMap<String, String>,
+    /// Legacy classes accepted in `tw!` literals (config `allow_legacy_classes`).
+    #[serde(default)]
+    pub legacy_classes: Vec<String>,
+    /// Project files the manifest was generated from, relative to the manifest
+    /// (`/`-separated), with their [`content_hash`] at generation time.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
     #[serde(skip)]
     sample_signatures: std::sync::OnceLock<Vec<u64>>,
 }
@@ -108,6 +115,10 @@ pub struct VariantInfo {
     pub bare_word: bool,
     #[serde(default)]
     pub bare_number: bool,
+    /// A bare word may contain `@` (Tailwind 4.1 accepts `supports-a@b`, 4.3 doesn't).
+    pub bare_at: bool,
+    /// The value must form a valid attribute selector (`data-*`, `aria-*` in Tailwind 4.3).
+    pub attr: bool,
     #[serde(default)]
     pub named: bool,
     /// For compound variants: the variants allowed after `name-`.
@@ -154,5 +165,32 @@ impl Manifest {
 
     pub fn props(&self, set: PropSet) -> &[String] {
         &self.prop_sets[set as usize]
+    }
+}
+
+/// FNV-1a (32 bit) of `bytes` with every CRLF read as LF, as 8 hex digits: the
+/// generator's hash of a manifest input (a checkout with other line endings is
+/// the same input).
+pub fn content_hash(bytes: &[u8]) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            continue;
+        }
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    format!("{h:08x}")
+}
+
+impl Manifest {
+    /// Inputs whose content changed since the manifest was generated, given
+    /// the manifest's directory. Missing files are not reported: a legacy
+    /// stylesheet may be a build output that doesn't exist yet.
+    pub fn stale_inputs(&self, dir: &std::path::Path) -> Vec<&str> {
+        self.inputs
+            .iter()
+            .filter(|(rel, hash)| std::fs::read(dir.join(rel)).is_ok_and(|b| content_hash(&b) != **hash))
+            .map(|(rel, _)| rel.as_str())
+            .collect()
     }
 }

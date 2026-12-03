@@ -169,3 +169,44 @@ fn diagnostics_point_at_the_class() {
     let d = check(manifest(), input);
     assert_eq!(&input[d[0].start..d[0].end], "font-medum");
 }
+
+#[test]
+fn group_and_peer_markers() {
+    accepts("group flex group-focus:p-2");
+    accepts("group/item peer peer/email");
+    // markers set nothing, so they never conflict
+    accepts("group peer");
+    rejects("group/", "group/", "plain word");
+    rejects("md:group", "group", "unknown utility");
+}
+
+#[test]
+fn legacy_classes_when_allowed() {
+    let mut m = Manifest::from_json(
+        &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/tw-manifest.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(!check(&m, "card flex").is_empty());
+    m.legacy_classes = vec!["card".into(), "progress".into()];
+    assert!(check(&m, "card progress flex").is_empty());
+    // a variant or `!` would need a Tailwind rule
+    assert!(!check(&m, "md:card").is_empty());
+}
+
+/// The generator's input hashes match the macro's (same function, CRLF-insensitive),
+/// so a fresh manifest is never reported stale.
+#[test]
+fn fixture_inputs_are_not_stale() {
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture"));
+    assert!(manifest().inputs.contains_key("tailwind.css"), "{:?}", manifest().inputs);
+    assert_eq!(manifest().stale_inputs(dir), Vec::<&str>::new());
+}
+
+#[test]
+fn content_hash_ignores_line_endings() {
+    use tailwind_typed_core::content_hash;
+    assert_eq!(content_hash(b"a\r\nb\n"), content_hash(b"a\nb\n"));
+    assert_ne!(content_hash(b"a\nb\n"), content_hash(b"a\nc\n"));
+    // FNV-1a 32 test vector
+    assert_eq!(content_hash(b"a"), "e40c292c");
+}
