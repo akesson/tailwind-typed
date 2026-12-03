@@ -510,7 +510,7 @@ fn check_buckets(parts: &[Part], literal: &[ClassKey], span: Span) -> [Vec<proc_
                     let k = keys.iter().map(|k| k.key);
                     quote!(&[#(#k),*])
                 }
-                Tail::Const(path, _) => quote_spanned!(span=> #path.__tw_keys()),
+                Tail::Const(path, _) => quote_spanned!(span=> { #p::const_part(&#path); #path.__tw_keys() }),
             })
             .collect();
         if !alts.is_empty() {
@@ -619,6 +619,7 @@ pub fn derive_tw_variant(input: TokenStream) -> TokenStream {
     let track = track_manifest(&manifest);
     quote! {
         const _: () = { #track };
+        impl #impl_g ::tailwind_typed::__private::TwConst for #name #ty_g #where_g {}
         impl #impl_g #name #ty_g #where_g {
             /// This variant's classes.
             pub const fn tw(&self) -> ::tailwind_typed::Tw {

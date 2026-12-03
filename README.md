@@ -30,7 +30,8 @@ rsx! {
   `tw!("{BASE} p-4")` is a `const` and conflicts with `BASE` are errors.
 - `#[derive(TwVariant)]` checks one literal per variant of a unit-only enum (`{CONST}` works there
   too). `size.tw()` returns the variant's `Tw` (a `const fn`; the `TwClasses::tw` trait method gives the
-  same classes as a `TwString`). It replaces hand-written
+  same classes as a `TwString`; with `TwClasses` in scope, a `&&Size` receiver picks the trait
+  method). It replaces hand-written
   `match self { Small => "size-4", … }` methods.
 - `tw_fmt!("…")` checks its literal classes and expands to a `TwString`: an owned class list that
   derefs to `&str`, converts `.into()` a `String`, and is itself a placeholder, so helpers can return
@@ -75,7 +76,8 @@ tw_fmt!("px-3 {size}")
   `cargo check` and rust-analyzer.
 - A `const` (a path ending in an `UPPER_CASE` name, like `{BASE}`, `{styles::CARD}`, or `W_FULL` in a
   branch) is checked by value, also in `cargo check`. Such a const must be a `Tw` or a `TwVariant`
-  value (an `Option<Tw>` const is a compile error; bind it to a lowercase name first:
+  value (an `Option<Tw>` const, or a const of your own `TwClasses` type, is a compile error; bind it
+  to a lowercase name first:
   `let maybe = MAYBE;`). For `{Self::CARD}` and `{T::CLS}` the value check runs in a full build only.
 - A `TwVariant` placeholder is checked against every variant its type can hold. The macro doesn't know
   the type, only the compiler does, so this check runs when the code is built (`cargo build`,
@@ -109,6 +111,8 @@ The classes inside `tw()` are checked at compile time as usual. Its conflicts wi
 `tw_fmt!` depend on the data, so they are a runtime check (debug builds), as for any `TwString`.
 
 - Don't use `{self}` inside your own `tw()`: it calls `tw()` again, forever (a stack overflow).
+- A const of your type is a placeholder only through a lowercase binding
+  (`let primary = PRIMARY;`, then `{primary}`).
 - Use it generically (`&impl TwClasses`); `dyn TwClasses` is not possible. For a list of mixed
   types, collect their `TwString`s.
 

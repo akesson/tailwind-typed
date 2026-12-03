@@ -224,6 +224,8 @@ impl PartialEq<String> for TwString {
 ///
 /// The macros expand to `#[doc(hidden)]` items (`Tw::__new`, `__private`).
 /// They are not API: calling them directly bypasses the checks.
+///
+/// Don't write `{self}` in your own `tw()`: it calls `tw()` again, forever.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a checked class list",
     label = "a tw_fmt! placeholder must be a checked class list",
@@ -445,6 +447,19 @@ pub mod __private {
         }
         out
     }
+
+    /// The types whose `const`s the macros read by value (they have `__tw_keys`).
+    #[diagnostic::on_unimplemented(
+        message = "a `{Self}` const can't be a placeholder by name",
+        label = "an UPPER_CASE placeholder is read as a `Tw` or `TwVariant` const",
+        note = "bind it to a lowercase name first: `let primary = PRIMARY;`, then `{{primary}}`"
+    )]
+    pub trait TwConst {}
+
+    impl TwConst for crate::Tw {}
+
+    /// Requires a `TwConst`, for a clear error on other consts.
+    pub const fn const_part<T: TwConst>(_: &T) {}
 
     /// A type's alternatives, `&[]` when the type doesn't determine them.
     pub const fn alts(a: Option<&'static [&'static [u64]]>) -> &'static [&'static [u64]] {
