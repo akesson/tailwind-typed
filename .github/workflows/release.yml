@@ -1,0 +1,53 @@
+name: Release
+
+# Push a tag matching the workspace version (`v0.1.0`) to publish prebuilt
+# `cargo-tw` binaries. `cargo binstall --git https://github.com/akesson/tailwind-typed cargo-tw`
+# picks them up (see [package.metadata.binstall] in crates/cargo-tw).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tag matches the workspace version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "${GITHUB_REF_NAME}" = "v${version}" || { echo "tag ${GITHUB_REF_NAME} != v${version}"; exit 1; }
+      - run: rustup toolchain install && rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked -p cargo-tw --target ${{ matrix.target }}
+      - name: Package
+        run: tar -czf cargo-tw-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release cargo-tw
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cargo-tw-${{ matrix.target }}
+          path: cargo-tw-${{ matrix.target }}.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum cargo-tw-*.tar.gz > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes cargo-tw-*.tar.gz SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
