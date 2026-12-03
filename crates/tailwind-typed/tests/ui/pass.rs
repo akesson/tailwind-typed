@@ -22,7 +22,12 @@ fn main() {
     let s = tw_fmt!("{BADGE} p-2 {surface} {}", full_width.then_some(W_FULL));
     assert_eq!(s, format!("{BADGE} p-2 bg-white w-full"));
     let none: Option<Tw> = None;
-    assert_eq!(tw_fmt!("flex {none}"), "flex ");
+    assert_eq!(tw_fmt!("flex {none}"), "flex");
+    // `tw_fmt!` output is normalized like `tw!`: single spaces, nothing for `None`
+    assert_eq!(tw_fmt!("{none} flex {none}  {none}"), "flex");
+    assert_eq!(tw_fmt!("  flex\n   {surface}  "), "flex bg-white");
+    // the reverse comparisons
+    assert!("flex" == tw!("flex") && String::from("flex") == tw_fmt!("flex"));
 
     // TwVariant: `.tw()`, and as a placeholder
     let size = Size::Large;

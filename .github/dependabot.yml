@@ -9,7 +9,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: npm
-    directory: /generator
+    directory: /crates/cargo-tw/generator
     schedule:
       interval: weekly
     # The generator must use the exact Tailwind the user's build uses, and a new

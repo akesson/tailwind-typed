@@ -29,8 +29,22 @@ pub fn parse_format(value: &str) -> Result<Format, Diagnostic> {
     let mut i = 0;
     let mut copied = 0;
     let glued = |i: usize| i > 0 && !bytes[i - 1].is_ascii_whitespace();
+    // The quote that opened a string in the current class (`content-['{}']`):
+    // braces inside it are characters of the class. Whitespace ends the class.
+    let mut quote = None;
     while i < bytes.len() {
+        if let Some(q) = quote {
+            if bytes[i] == q || bytes[i].is_ascii_whitespace() {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
         match bytes[i] {
+            q @ (b'\'' | b'"') => {
+                quote = Some(q);
+                i += 1;
+            }
             b'{' | b'}' if bytes.get(i + 1) == Some(&bytes[i]) => i += 2,
             // A brace inside a class (`content-['}']`) is a character of it.
             b'}' if glued(i) => i += 1,
@@ -135,5 +149,42 @@ mod tests {
         // a balanced placeholder glued to a class is still an error
         assert!(parse_format("p-{size}").err().unwrap().message.contains("glued"));
         assert!(parse_format("p-2 }").is_err());
+    }
+
+    #[test]
+    fn braces_in_a_quoted_string_in_a_class_are_text() {
+        for s in
+            ["content-['{}'] p-2", "content-[\"{x}\"]", "content-['{'] content-['}}']", "after:content-['{a}_{b}']"]
+        {
+            let f = parse_format(s).unwrap();
+            assert!(f.placeholders.is_empty(), "{s}");
+            assert_eq!(f.checked, s);
+            assert_eq!(f.pieces, [s]);
+        }
+        // the quote ends with the class: a placeholder after it still counts
+        let f = parse_format("content-['{}'] {x} content-[\"a\"] {y}").unwrap();
+        let inner: Vec<_> = f.placeholders.iter().map(|p| p.inner.as_str()).collect();
+        assert_eq!(inner, ["x", "y"]);
+        assert_eq!(f.checked, "content-['{}']     content-[\"a\"]    ");
+        // an unclosed quote ends at whitespace
+        let f = parse_format("x' {y}").unwrap();
+        assert_eq!(f.placeholders[0].inner, "y");
+        // a quote in another class doesn't protect this one's placeholder
+        assert!(parse_format("content-['a'] p-{n}").err().unwrap().message.contains("glued"));
+    }
+
+    #[test]
+    fn glued_placeholders_are_errors() {
+        for s in ["p-{n}", "p-{s.as_str()}", "{n}-2", "flex p-{n} gap-2"] {
+            assert!(parse_format(s).err().unwrap().message.contains("glued"), "{s}");
+        }
+    }
+
+    #[test]
+    fn placeholders_with_quotes_parse() {
+        let f = parse_format("flex {if full { \"w-full\" } else { \"\" }} {'x'} p-2").unwrap();
+        let inner: Vec<_> = f.placeholders.iter().map(|p| p.inner.as_str()).collect();
+        assert_eq!(inner, ["if full { \"w-full\" } else { \"\" }", "'x'"]);
+        assert_eq!(f.pieces, ["flex ", " ", " p-2"]);
     }
 }

@@ -25,12 +25,75 @@ fn two_runtime_values() {
     let _ = tw_fmt!("{a} {b}");
 }
 
+fn button() -> TwString {
+    tw_fmt!("flex items-center {}", tw!("px-2"))
+}
+
+fn card() -> Tw {
+    tw!("flex rounded")
+}
+
+/// The same class in two parts, or in the literal and a part, is no conflict.
+#[test]
+fn same_class_in_two_parts_is_fine() {
+    let a = width(true);
+    assert_eq!(tw_fmt!("{a} {}", width(true)), "w-full w-full");
+    assert_eq!(tw_fmt!("{button()} {card()}"), "flex items-center px-2 flex rounded");
+    assert_eq!(tw_fmt!("flex {card()}"), "flex flex rounded");
+    // composed: the keys `button()` keeps include `flex` from its literal
+    let composed = tw_fmt!("{button()} gap-2");
+    assert_eq!(tw_fmt!("{composed} {card()}"), "flex items-center px-2 gap-2 flex rounded");
+}
+
 #[test]
 #[cfg(debug_assertions)]
-#[should_panic(expected = "both contain `w-full`")]
-fn duplicate_across_parts() {
-    let a = width(true);
-    let _ = tw_fmt!("{a} {}", width(true));
+#[should_panic(expected = "`{button()}` (`flex items-center px-2`) and `{hidden}` (`hidden`) contain classes")]
+fn different_classes_still_conflict() {
+    let hidden = tw!("hidden");
+    let _ = tw_fmt!("{button()} {hidden}");
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "`hidden` conflicts with a class in `{composed}`")]
+fn composed_still_conflicts_with_literal() {
+    let composed = tw_fmt!("{button()} gap-2");
+    let _ = tw_fmt!("hidden {composed}");
+}
+
+/// Output is normalized like `tw!`: single spaces, nothing for empty parts.
+#[test]
+fn output_is_normalized() {
+    let none: Option<Tw> = None;
+    assert_eq!(tw_fmt!("{none} flex {none}  {none}"), "flex");
+    assert_eq!(tw_fmt!("{none}"), "");
+    assert_eq!(tw_fmt!(" {} ", unchecked("")), "");
+    assert_eq!(tw_fmt!("p-2 {} mt-2", unchecked("  a \n b ")), "p-2 a b mt-2");
+    let x = tw!("flex");
+    let s = tw_fmt!(
+        "
+        p-2
+            {x}
+        mt-2
+        "
+    );
+    assert_eq!(s, "p-2 flex mt-2");
+    assert_eq!(tw_fmt!("{x} content-['{{']  "), "flex content-['{{']");
+}
+
+#[test]
+fn reverse_comparisons() {
+    let t = tw!("flex");
+    let s = tw_fmt!("flex");
+    let owned = String::from("flex");
+    assert!("flex" == t);
+    assert!(*"flex" == t);
+    assert!(owned == t);
+    assert!(t == owned);
+    assert!("flex" == s);
+    assert!(*"flex" == s);
+    assert!(owned == s);
+    assert!("p-2" != t && "p-2" != s);
 }
 
 #[test]
@@ -53,6 +116,7 @@ fn no_conflict_passes() {
     assert_eq!(s, "w-4 p-2 w-4");
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code))] // used by a debug-only test
 struct Card {
     padded: bool,
 }

@@ -35,7 +35,8 @@ rsx! {
   `match self { Small => "size-4", … }` methods.
 - `tw_fmt!("…")` checks its literal classes and expands to a `TwString`: an owned class list that
   derefs to `&str`, converts `.into()` a `String`, and is itself a placeholder, so helpers can return
-  one and callers compose it. Every `{…}` must stand for whole classes separated by spaces (`p-{n}` is
+  one and callers compose it. The result is normalized like `tw!`: single spaces, no leading or
+  trailing whitespace, and a `None` or `""` part adds nothing. Every `{…}` must stand for whole classes separated by spaces (`p-{n}` is
   an error) and be a checked class list:
 
   | Placeholder value | Example |
@@ -72,13 +73,19 @@ tw_fmt!("px-3 {size}")
 // error: `px-3` conflicts with a class `{size}` can hold: both set `padding-inline`; …
 ```
 
+The same class in two parts is not a conflict, so helpers that share a class compose:
+`tw_fmt!("{button()} {card()}")` is fine when both contain `flex` (it then appears twice in the
+result, which is harmless). Only different classes that set the same properties conflict.
+
 - String-literal branches are checked by the macro: errors point at the branch, already in
   `cargo check` and rust-analyzer.
 - A `const` (a path ending in an `UPPER_CASE` name, like `{BASE}`, `{styles::CARD}`, or `W_FULL` in a
   branch) is checked by value, also in `cargo check`. Such a const must be a `Tw` or a `TwVariant`
   value (an `Option<Tw>` const, or a const of your own `TwClasses` type, is a compile error; bind it
   to a lowercase name first:
-  `let maybe = MAYBE;`). For `{Self::CARD}` and `{T::CLS}` the value check runs in a full build only.
+  `let maybe = MAYBE;`). A const reached through a type (`{Self::CARD}`, `{T::CLS}`, `{Item::CLS}`,
+  `{Button::BASE}`) may involve a generic parameter, so its value check runs in a full build only,
+  and it is checked against a `TwVariant` placeholder at runtime, not at compile time.
 - A `TwVariant` placeholder is checked against every variant its type can hold. The macro doesn't know
   the type, only the compiler does, so this check runs when the code is built (`cargo build`,
   `dx serve`), not in `cargo check`.
@@ -137,7 +144,7 @@ All three fail to compile when a class:
 
 ## Where the knowledge comes from
 
-Nothing is a hand-written table. `generator/tw-manifest.mjs` loads the Tailwind design system
+Nothing is a hand-written table. `crates/cargo-tw/generator/tw-manifest.mjs` loads the Tailwind design system
 (`__unstable__loadDesignSystem`) of the version you pin, with your Tailwind input CSS (its `@import`s,
 `@plugin`s and `@config`, resolved from your project like a bundler would), and asks it:
 
@@ -170,7 +177,9 @@ also records a hash of every project file it was derived from (the input CSS and
 plugins, the legacy CSS) and the config fields it was generated from (not `lint` or `inline`). When one of them changes, the macro fails with
 `` tw-manifest.json is stale: app/tailwind.css changed since it was generated; regenerate it with `cargo tw manifest` ``
 instead of answering from outdated facts, and cargo rebuilds the crates that use the macros when
-those files change.
+those files change. In a build the error is reported once per crate, at its first macro call; the
+other calls are still checked against the stale manifest, so their errors may be outdated until you
+regenerate. rust-analyzer shows it at every call.
 
 `tests/exact.rs` compares the macro's answers against real Tailwind for 21,408 utilities (the class
 strings of a real app, anonymized, plus every root × value shape, including roots new in 4.3) and
@@ -186,6 +195,9 @@ disagreements.
    `"tailwind_version"` into the user cache (`~/.cache/tailwind-typed/`, `%LOCALAPPDATA%` on Windows)
    on first use, so Node.js and npm must be available. Set it to the Tailwind your build uses;
    4.1.5 (the default) installs from a lockfile, other versions (tested: 4.1.18, 4.2.4, 4.3.5) from npm.
+   Tailwind's design-system API is unstable, so a minor version outside 4.1 to 4.3 prints a warning,
+   and a version without that API is an error; this repository's CI compares the checker with the
+   newest Tailwind release every week.
 2. In the workspace root, `cargo tw init` finds the stylesheet that imports Tailwind, writes
    `tailwind-typed.json` and generates the manifest. A full config:
 
@@ -231,12 +243,16 @@ disagreements.
 | `cargo tw manifest [--check] [--report]` | generate / verify `tw-manifest.json` |
 | `cargo tw fmt [--check]` | sort the classes in `tw!`, `tw_fmt!` and `#[tw]` literals into Tailwind's order |
 | `cargo tw inline [--check]` | write `@source inline("…")` with every class written in those literals |
-| `cargo tw lint` | list rsx `class: "…"` strings nothing checks, and `unchecked(…)` uses; fails on the former |
-| `cargo tw migrate [--check]` | wrap the `class: "…"` strings that pass the check in `tw!` |
+| `cargo tw lint` | list rsx `class:` strings nothing checks (also in `if`/`match` branches), and `unchecked(…)` uses; fails on the former |
+| `cargo tw migrate [--check]` | wrap the `class:` strings that pass the check in `tw!` |
 | `cargo tw dead` | list legacy CSS classes no source file spells out |
 | `cargo tw check` | `manifest --check`, `fmt --check`, `inline --check` (if configured), `lint` (if enabled) |
 
-All read `tailwind-typed.json` (the nearest one, or `--config`) and scan the `.rs` files under its
+`cargo tw --help` and `--version` work anywhere. An unknown flag, a flag the command doesn't take
+or a stray argument is an error (exit code 2) and nothing is written, so a typo like `--chekc`
+can't turn a check into a rewrite.
+
+The commands read `tailwind-typed.json` (the nearest one, or `--config`) and scan the `.rs` files under its
 directory, honoring `.gitignore`. The literals are found by lexing, so uses inside `rsx!` count, and
 string literals in `tw_fmt!` argument branches count as class literals.
 
@@ -248,13 +264,23 @@ string literals in `tw_fmt!` argument branches count as class literals.
   together with `@source not` for the `.rs` files makes Tailwind generate exactly the checked
   classes, and nothing for words in legacy class strings (no new emission hazards). The trade-off:
   the file must be regenerated whenever a literal changes (`cargo tw inline --check` in CI), and
-  classes passed through `unchecked(…)` are no longer generated.
-- **lint** finds the string right after `class:` in an element (`div { … }`); a component's `class`
+  classes passed through `unchecked(…)` are no longer generated. A class with a brace
+  (`content-['{}']`) can't be used with it: Tailwind expands braces in `@source inline(…)`, so
+  `cargo tw inline` reports such a class as an error.
+- **lint** finds the string literals of an element's (`div { … }`) `class:` value: the string right
+  after `class:`, and those in the branches of a conditional
+  (`class: if full { "w-full" } else { "w-4" }`, `match`, `.then_some("…")`). A value that is a macro
+  call (`tw!`, `tw_fmt!`, `format!`) is not reported, nor is an empty string. A component's `class`
   prop (`Card { class: "…" }`) may take a plain string, so it is left out. `class: "{x} p-2"` (rsx formatting)
   counts too: move it to `tw_fmt!`.
 - **migrate** rewrites `class: "flex p-2"` to `class: tw!("flex p-2")` and adds `use tailwind_typed::tw;`
   where missing. Strings that fail the check (legacy classes, typos) or use rsx formatting are listed
-  and left alone. Run `cargo tw fmt` afterwards to sort them.
+  and left alone. In a conditional value every branch string is wrapped
+  (`if full { tw!("w-full") } else { tw!("") }`) or none is: wrapping only some would give the
+  branches different types, so a value with a branch that is not a string
+  (`else { props.class.as_str() }`) is left alone too. So are the `class:` attributes of an element
+  that has several, which rsx only merges as plain strings: combine them in one `tw_fmt!`.
+  Run `cargo tw fmt` afterwards to sort them.
 - **dead** is a candidate list, not a deletion list. Classes inside `tw!` literals don't count as
   uses (those are Tailwind's), except legacy classes allowed by `allow_legacy_classes`. Classes
   assembled at runtime (`format!`, derive macros that build class names from a prefix) are reported
@@ -299,14 +325,21 @@ opt-level = 3
   placeholders (see above); the `TwVariant` check only runs in a full build. Other parts are checked
   at runtime, in debug builds only, and only on the values that actually occur.
 - `tw!` placeholders must be consts a `const` item can name: not `Self::X` or a generic `T::X`.
-- `{` and `}` start and end placeholders. A brace inside a class (`content-['{']`) is a character
-  of it, and `{{`/`}}` stay as written: the class is the one Tailwind finds in the source.
+- `{` and `}` start and end placeholders. A brace inside a class (`content-['{']`), and anything
+  inside a quoted string in a class (`content-['{}']`), is a character of it, and `{{`/`}}` stay as
+  written: the class is the one Tailwind finds in the source. A placeholder glued to a class
+  (`p-{n}`) is an error.
 - The manifest isn't embedded anywhere. An unused function's `include_bytes!` only makes cargo
   rebuild when it changes. Measured: 200 `tw!` calls add 34 KB to a debug rlib and nothing to the
   native or wasm binary.
 - Conflicts are detected when two classes in the *same literal and variant context* set exactly
   the same properties. This is the rule Tailwind IntelliSense uses. `p-2 px-4` is not a conflict.
+  Writing a class twice in one literal is an error; the same class in two `tw_fmt!` parts is not.
 - Legacy collisions cover classes that legacy selectors put on elements. Cascade effects from element
   or descendant selectors (`* { letter-spacing: normal }`) are out of reach.
 - A rare arbitrary value whose type signature matches no probe sample is accepted, with its
   properties unknown. It then never takes part in conflict detection.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

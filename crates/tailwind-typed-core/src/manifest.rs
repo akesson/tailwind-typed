@@ -1,4 +1,4 @@
-//! The `tw-manifest.json` model, written by `generator/tw-manifest.mjs`.
+//! The `tw-manifest.json` model, written by `crates/cargo-tw/generator/tw-manifest.mjs`.
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};

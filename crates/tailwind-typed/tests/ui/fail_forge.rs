@@ -21,7 +21,7 @@ impl TwClasses for Sneakier {
     fn __tw_part(
         &self,
         _: tailwind_typed::sealed::Seal,
-    ) -> (std::borrow::Cow<'_, str>, std::borrow::Cow<'_, [u64]>) {
+    ) -> (std::borrow::Cow<'_, str>, std::borrow::Cow<'_, [(u64, u64)]>) {
         ("not-a-class".into(), (&[][..]).into())
     }
 }

@@ -14,7 +14,7 @@
 //        (classes Tailwind doesn't know first, as prettier-plugin-tailwindcss does)
 //   node tw-manifest.mjs [config.json] --legacy-classes  print the classes the
 //        legacy CSS selectors put on elements, as a JSON array
-import { __unstable__loadDesignSystem, compile } from 'tailwindcss'
+import * as tailwind from 'tailwindcss'
 import { Scanner } from '@tailwindcss/oxide'
 import postcss from 'postcss'
 import selectorParser from 'postcss-selector-parser'
@@ -37,6 +37,20 @@ const twVersion = JSON.parse(fs.readFileSync(require.resolve('tailwindcss/packag
 if (config.tailwind_version && config.tailwind_version !== twVersion) {
   fail(`config pins tailwind ${config.tailwind_version} but the generator has tailwindcss@${twVersion}; ` +
     `use the tailwind-typed release that pins the Tailwind version your build uses`)
+}
+
+// Tailwind's design-system API is unstable (`__unstable__`), so a Tailwind
+// release may change it. Say so, instead of failing somewhere inside.
+const TESTED = ['4.1', '4.2', '4.3'] // minors the checker is verified against (tests/exact.rs in CI)
+const unsupported = (what) => fail(`tailwindcss@${twVersion} ${what}; this tailwind-typed works with Tailwind ` +
+  `${TESTED.join(', ')}. Pin one of those in "tailwind_version", or update tailwind-typed`)
+const { __unstable__loadDesignSystem, compile } = tailwind
+if (typeof __unstable__loadDesignSystem !== 'function' || typeof compile !== 'function') {
+  unsupported('has no `__unstable__loadDesignSystem`')
+}
+if (!TESTED.includes(twVersion.split('.').slice(0, 2).join('.'))) {
+  console.error(`warning: tailwind-typed is tested with Tailwind ${TESTED.join(', ')}; ${twVersion} is not among them. ` +
+    `The manifest may be wrong or incomplete: compare with your build, and update tailwind-typed when it supports ${twVersion}`)
 }
 
 const inputPath = resolvePath(config.input)
@@ -96,6 +110,12 @@ const loadOptions = {
 }
 const inputCss = fs.readFileSync(inputPath, 'utf8')
 const ds = await __unstable__loadDesignSystem(inputCss, loadOptions)
+for (const api of ['candidatesToCss', 'getClassList', 'getClassOrder', 'getVariants']) {
+  if (typeof ds[api] !== 'function') unsupported(`has no design system \`${api}\``)
+}
+if (typeof ds.utilities?.keys !== 'function' || typeof ds.variants?.kind !== 'function' || typeof ds.theme?.entries !== 'function') {
+  unsupported('has a different design system (utilities, variants or theme)')
+}
 
 // ---------------------------------------------------------------------------
 // Candidate → set of "property keys" it sets. A key is the CSS property, or

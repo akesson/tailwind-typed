@@ -112,31 +112,101 @@ pub fn split_delimiters(token: &str) -> (&str, &str, &str) {
     (&token[..open], &token[open..token.len() - close], &token[token.len() - close..])
 }
 
-/// Byte ranges (quotes included) of the plain strings after `class:` in an
-/// rsx element (`div { class: "flex p-2" }`), class lists nothing checks; and
-/// the byte offsets of `unchecked(` calls. A component's `class` prop
-/// (`Card { class: "…" }`) is left out: it may take a plain string.
-pub fn raw_classes(src: &str) -> Result<(Vec<Range<usize>>, Vec<usize>), String> {
+/// One `class:` attribute's plain string literals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attribute {
+    /// Their byte ranges, quotes included, in source order.
+    pub literals: Vec<Range<usize>>,
+    /// Why wrapping them in `tw!` would not compile, if it wouldn't.
+    pub unwrappable: Option<&'static str>,
+}
+
+/// A conditional with a branch that is neither a string nor `tw!(…)`:
+/// wrapping the strings gives the branches different types.
+const MIXED: &str = "another branch of this class attribute is not a string literal";
+/// rsx merges several `class:` attributes of an element only as plain strings.
+const REPEATED: &str = "the element has several class attributes, which rsx only merges as plain strings; \
+                        combine them in one tw_fmt!";
+
+/// The plain class strings of rsx `class:` attributes in elements, class
+/// lists nothing checks: per attribute, the byte ranges (quotes included) of
+/// its string literals in tail position (`class: "flex p-2"`, and the branches
+/// of `class: if full { "w-full" } else { "w-4" }`, see
+/// [`tailwind_typed_core::tails`]), in source order. Also the byte offsets of
+/// `unchecked(` calls. A component's `class` prop (`Card { class: "…" }`) is
+/// left out: it may take a plain string.
+pub fn raw_classes(src: &str) -> Result<(Vec<Attribute>, Vec<usize>), String> {
     let stream: TokenStream = src.parse().map_err(|e| format!("{e:?}"))?;
     let (mut raw, mut unchecked) = (Vec::new(), Vec::new());
     walk_raw(stream, false, &mut raw, &mut unchecked);
-    raw.sort_by_key(|r| r.start);
+    raw.sort_by_key(|a: &Attribute| a.literals[0].start);
     unchecked.sort();
     Ok((raw, unchecked))
 }
 
+/// The string literals of the attribute value `tokens` (what follows
+/// `class:`, up to the next `,`): those in tail position of the expression it
+/// starts with, and a string right at its start. Nothing for a macro call
+/// (`tw!(…)`).
+fn attribute_literals(tokens: &[TokenTree]) -> Attribute {
+    let mut out = Vec::new();
+    // Tails that are strings, and tails that are something else than `tw!(…)` or `None`.
+    let (mut strings, mut others) = (0, 0);
+    // A string right after `class:`, even if the rest doesn't parse.
+    if let Some(TokenTree::Literal(lit)) = tokens.first() {
+        if let Some(l) = string_literal(lit, false) {
+            out.push(l.start..l.end);
+        }
+    }
+    // The leading expression; anything after it (a child without a comma
+    // before it) is not part of the value.
+    let parser = |input: syn::parse::ParseStream| {
+        let e: syn::Expr = input.parse()?;
+        input.parse::<TokenStream>()?;
+        Ok(e)
+    };
+    if let Ok(e) = syn::parse::Parser::parse2(parser, tokens.iter().cloned().collect()) {
+        if !matches!(e, syn::Expr::Macro(_)) {
+            tailwind_typed_core::tails::visit(&mut e.clone(), &mut |tail| match tail {
+                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(lit), .. }) => {
+                    if let Some(l) = string_literal(&lit.token(), false) {
+                        out.push(l.start..l.end);
+                        strings += 1;
+                    }
+                }
+                syn::Expr::Macro(m) if m.mac.path.segments.last().is_some_and(|s| s.ident == "tw") => {}
+                syn::Expr::Path(p) if p.path.is_ident("None") => {}
+                _ => others += 1,
+            });
+        }
+    }
+    out.sort_by_key(|r| r.start);
+    out.dedup();
+    Attribute { literals: out, unwrappable: (strings > 0 && others > 0).then_some(MIXED) }
+}
+
 /// `element`: `stream` is the body of an rsx element.
-fn walk_raw(stream: TokenStream, element: bool, raw: &mut Vec<Range<usize>>, unchecked: &mut Vec<usize>) {
+fn walk_raw(stream: TokenStream, element: bool, raw: &mut Vec<Attribute>, unchecked: &mut Vec<usize>) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    // This element's `class:` attributes: how many, and where its own start in `raw`.
+    let (mut attributes, mut own) = (0, Vec::new());
     for (i, t) in tokens.iter().enumerate() {
         match t {
             TokenTree::Ident(id) if element && id == "class" => {
-                // `class: "…"`, but not `class::x`.
+                // `class: …`, but not `class::x`.
                 let colon = matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == proc_macro2::Spacing::Alone);
                 let prev_colon = i > 0 && matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == ':');
-                if let (true, false, Some(TokenTree::Literal(lit))) = (colon, prev_colon, tokens.get(i + 2)) {
-                    if let Some(l) = string_literal(lit, false) {
-                        raw.push(l.start..l.end);
+                if colon && !prev_colon {
+                    let value = &tokens[i + 2..];
+                    let end = value
+                        .iter()
+                        .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','))
+                        .unwrap_or(value.len());
+                    attributes += 1;
+                    let found = attribute_literals(&value[..end]);
+                    if !found.literals.is_empty() {
+                        own.push(raw.len());
+                        raw.push(found);
                     }
                 }
             }
@@ -154,6 +224,11 @@ fn walk_raw(stream: TokenStream, element: bool, raw: &mut Vec<Range<usize>>, unc
                 && i > 0
                 && matches!(&tokens[i - 1], TokenTree::Ident(id) if id.to_string().starts_with(|c: char| c.is_ascii_lowercase()));
             walk_raw(g.stream(), body, raw, unchecked);
+        }
+    }
+    if attributes > 1 {
+        for i in own {
+            raw[i].unwrappable = Some(REPEATED);
         }
     }
 }
@@ -208,9 +283,65 @@ let c = Config { class: "a struct field" };
 fn g(x: &C) { let _ = x.class::<u8>(); }
 "#;
         let (raw, unchecked) = raw_classes(src).unwrap();
-        let raw: Vec<_> = raw.iter().map(|r| &src[r.clone()]).collect();
-        assert_eq!(raw, [r#""flex p-2""#]);
+        assert_eq!(texts(src, &raw), [vec![r#""flex p-2""#]]);
         assert_eq!(unchecked.len(), 1);
+    }
+
+    fn texts<'a>(src: &'a str, raw: &[Attribute]) -> Vec<Vec<&'a str>> {
+        raw.iter().map(|a| a.literals.iter().map(|r| &src[r.clone()]).collect()).collect()
+    }
+
+    #[test]
+    fn attributes_that_cannot_be_wrapped() {
+        let src = r#"
+rsx! {
+    p { class: if a { "flex" } else { props.class.as_str() } }
+    p { class: match s { A => "p-2", B => tw!("p-4"), _ => None } }
+    p { class: "flex", class: if active { "p-2" } }
+    p { class: tw!("flex"), id: "x", class: "p-2" }
+    p { class: "a".to_string() }
+}
+"#;
+        let (raw, _) = raw_classes(src).unwrap();
+        let why: Vec<_> = raw.iter().map(|a| a.unwrappable).collect();
+        assert_eq!(why, [Some(MIXED), None, Some(REPEATED), Some(REPEATED), Some(REPEATED), None]);
+    }
+
+    #[test]
+    fn finds_raw_classes_in_branches() {
+        let src = r#"
+rsx! {
+    p { class: if full { "w-full" } else { "w-4" }, "text" }
+    p { class: match s { A => "p-2", B => tw!("p-4").as_str(), _ => "" }, id: "x" }
+    p { class: if a { tw!("flex") } else { "legacy-card" } }
+    p { class: active.then_some("font-bold") }
+    p { class: if a { "mt-1" } }
+    p { class: "flex {x}", "text" }
+    p { class: "a".to_string() }
+    p { class: tw!("p-2"), class: tw_fmt!("{}", if a { "x" } else { "y" }) }
+    p { class: format!("{} p-2", if a { "x" } else { "y" }) }
+    p { class: "no-comma" span { class: "inner" } }
+    p { class: if a { "x" } else { "y" } span {} }
+    p { class: "broken" + + }
+}
+"#;
+        let (raw, _) = raw_classes(src).unwrap();
+        assert_eq!(
+            texts(src, &raw),
+            [
+                vec![r#""w-full""#, r#""w-4""#],
+                vec![r#""p-2""#, r#""""#],
+                vec![r#""legacy-card""#],
+                vec![r#""font-bold""#],
+                vec![r#""mt-1""#],
+                vec![r#""flex {x}""#],
+                vec![r#""a""#],
+                vec![r#""no-comma""#],
+                vec![r#""inner""#],
+                vec![r#""x""#, r#""y""#],
+                vec![r#""broken""#],
+            ]
+        );
     }
 
     #[test]
