@@ -8,8 +8,8 @@
   },
   "dependencies": {
     "@tailwindcss/oxide": "4.1.5",
-    "postcss": "8.5.6",
-    "postcss-selector-parser": "7.1.0",
+    "postcss": "8.5.34",
+    "postcss-selector-parser": "7.2.1",
     "tailwindcss": "4.1.5"
   }
 }
