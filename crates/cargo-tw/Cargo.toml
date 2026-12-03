@@ -12,3 +12,9 @@ proc-macro2 = { workspace = true, features = ["span-locations"] }
 syn.workspace = true
 serde_json.workspace = true
 ignore = "0.4"
+
+# Prebuilt binaries from .github/workflows/release.yml.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/cargo-tw-{ target }.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"

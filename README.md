@@ -110,7 +110,9 @@ shape) and 2,324 variant forms. Current result: no disagreements.
 
 ## Setup
 
-1. Install the tool: `cargo install --git https://github.com/akesson/tailwind-typed cargo-tw`.
+1. Install the tool: `cargo install --git https://github.com/akesson/tailwind-typed cargo-tw`,
+   or the prebuilt binary of a tagged release (Linux and macOS):
+   `cargo binstall --git https://github.com/akesson/tailwind-typed cargo-tw`.
    It embeds the Node generator and installs its pinned `tailwindcss` and `@tailwindcss/oxide` into
    `~/.cache/tailwind-typed/` on first use, so Node.js and npm must be available. The pinned version
    must match the Tailwind your build uses (`generator/package.json`).

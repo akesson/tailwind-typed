@@ -1,0 +1,5 @@
+[toolchain]
+# Same as LeaveDates' frontend. The trybuild snapshots (tests/ui/*.stderr)
+# contain rustc's wording: bump together with `TRYBUILD=overwrite cargo test`.
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
