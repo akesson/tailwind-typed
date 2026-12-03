@@ -250,6 +250,25 @@ disagreements.
    directory or its parents, or `$TAILWIND_TYPED_MANIFEST` (relative to the crate). Cargo rebuilds
    the crates that use `tw!` when the manifest changes.
 
+## Several apps in one workspace
+
+One manifest describes one Tailwind input. When a workspace has several apps, each with its own
+stylesheet, and crates they share, a class in a shared crate must exist in every app. Give the
+workspace root a config whose `input` holds only what all apps share, and each app directory a
+config and manifest of its own:
+
+```
+tailwind-typed.json   tw-manifest.json   shared.css      what every app has
+crates/ui/                                               checked against the root manifest
+crates/apps/shop/     tailwind-typed.json  tw-manifest.json  tailwind.css  (@import "../../../shared.css")
+crates/apps/admin/    tailwind-typed.json  tw-manifest.json  tailwind.css
+```
+
+The macro uses the nearest manifest, so `crates/ui` can only use what `shared.css` defines, and a
+class that exists only in the shop's theme is an error there and in `admin`, but fine in `shop`.
+`cargo tw` treats a directory with its own `tailwind-typed.json` as a separate project: run it in
+the root for the shared crates and in each app directory for that app (`cargo tw check` in each).
+
 ## `cargo tw`
 
 | Command | What it does |
