@@ -9,6 +9,11 @@
 //   node tw-manifest.mjs [config.json] --resolve  read candidates (one per
 //        line) on stdin, print what Tailwind really does with each as JSON
 //        (used by the Rust tests to verify the macro's approximations)
+//   node tw-manifest.mjs [config.json] --order    read a JSON array of class
+//        lists on stdin, print each sorted in Tailwind's canonical order
+//        (classes Tailwind doesn't know first, as prettier-plugin-tailwindcss does)
+//   node tw-manifest.mjs [config.json] --legacy-classes  print the classes the
+//        legacy CSS selectors put on elements, as a JSON array
 import { __unstable__loadDesignSystem, compile } from 'tailwindcss'
 import { Scanner } from '@tailwindcss/oxide'
 import postcss from 'postcss'
@@ -89,6 +94,18 @@ if (flags.has('--resolve')) {
   const out = {}
   for (const c of lines) { const d = decls(c); out[c] = d ? [...new Set(d.map((x) => x.key))].sort() : null }
   process.stdout.write(JSON.stringify(out, null, 1) + '\n')
+  process.exit(0)
+}
+
+if (flags.has('--order')) {
+  const lists = JSON.parse(fs.readFileSync(0, 'utf8'))
+  const sorted = lists.map((list) => ds.getClassOrder(list)
+    .map(([cls, order], i) => ({ cls, order, i }))
+    .sort((a, b) => a.order === b.order ? a.i - b.i
+      : a.order === null ? -1 : b.order === null ? 1
+      : a.order < b.order ? -1 : 1)
+    .map((x) => x.cls))
+  process.stdout.write(JSON.stringify(sorted) + '\n')
   process.exit(0)
 }
 
@@ -270,6 +287,11 @@ for (const file of config.legacy ?? []) {
       }
     }
   })
+}
+
+if (flags.has('--legacy-classes')) {
+  process.stdout.write(JSON.stringify([...new Set([...legacySimple.keys(), ...legacyOther.keys()])].sort()) + '\n')
+  process.exit(0)
 }
 
 const norm = (v) => v.replace(/\s+/g, ' ').replace(/\s*([(),*/+])\s*/g, '$1').trim().toLowerCase()
