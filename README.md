@@ -3,32 +3,66 @@
 Tailwind v4 classes checked at compile time, against *your* Tailwind setup.
 
 ```rust
-use tailwind_typed::tw;
+use tailwind_typed::{tw, tw_fmt, unchecked, Tw, TwVariant};
 
-const BADGE: &str = tw!("inline-flex items-center gap-(--space-100) px-(--space-200)");
+const BADGE: Tw = tw!("inline-flex items-center gap-(--space-100) px-(--space-200)");
+
+#[derive(TwVariant, Clone, Copy, PartialEq)]
+enum Size {
+    #[tw("size-4")] Small,
+    #[tw("size-6")] Large,
+}
+
+rsx! {
+    span { class: BADGE, {text} }                                  // `dioxus` feature
+    span { class: tw_fmt!("{BADGE} bg-(--surface-raised) {size}"), {text} }
+}
 ```
 
-`tw!` expands to the same `&'static str`, with whitespace collapsed. For rsx class strings with
-interpolated parts there is `tw_fmt!`, which expands to `format!(...)` (a `String`):
+- `tw!("…")` checks the literal and expands to a `Tw` constant (whitespace collapsed; `.as_str()`,
+  `Display`). Only the macros create a `Tw`, so holding one means the classes passed the check.
+- `#[derive(TwVariant)]` checks one literal per variant of a unit-only enum. `size.tw()` returns the
+  variant's `Tw`. It replaces hand-written `match self { Small => "size-4", … }` methods.
+- `tw_fmt!("…")` checks its literal classes and expands to a `String`. Every `{…}` must stand for whole
+  classes separated by spaces (`p-{n}` is an error) and be a checked class list:
+
+  | Placeholder value | Example |
+  |---|---|
+  | a `Tw` | `{BASE}`, `{item.bg_class()}` returning `Tw` |
+  | a `TwVariant` enum | `{size}`, `{Size::Small}` |
+  | an `Option` of those, `None` adds nothing | `{}` with `full.then_some(W_FULL)` |
+  | a string from elsewhere, explicitly | `{}` with `unchecked(&props.class)` |
+
+  A plain `&str` or `String` is a compile error (`` `String` is not a checked class list ``).
+  Placeholders may be any expression (`{item.bg_class()}`), `{}`/`{0}` take arguments as in `format!`.
+  An expression containing string literals needs a raw string (`tw_fmt!(r#"…"#)`) or a positional
+  argument.
+
+**Conflicts across parts.** `tw_fmt!` also checks the literal against the parts, and parts against
+each other, where the classes are known at compile time:
 
 ```rust
-rsx! { span { class: tw_fmt!("{BADGE} px-(--space-200) {surface} {class}"), {text} } }
+const BASE: Tw = tw!("flex p-4");
+tw_fmt!("{BASE} p-2")
+// error: `p-2` conflicts with a class in `{BASE}`: both set `padding`; which one wins depends on stylesheet order
+
+#[derive(TwVariant)] enum Size { #[tw("px-2")] Small, #[tw("px-4 h-8")] Large }
+tw_fmt!("px-3 {size}")
+// error: `px-3` conflicts with a class `{size}` can hold: both set `padding-inline`; …
 ```
 
-As in rsx, a placeholder may be any expression (`{item.class()}`, `{Size::Md.classname()}`). It's
-passed to `format!` as a named argument, so positional `{}` arguments still line up. A type error
-inside such an expression is reported at the macro call, not at the expression. An expression that
-contains string literals ends an ordinary `"…"` literal, so either use a raw string
-(`tw_fmt!(r#"{if full { "w-full" } else { "" }} {base}"#)`) or, usually clearer, a positional
-argument (`tw_fmt!("{} {base}", if full { "w-full" } else { "" })`).
+- A `const` placeholder (a path ending in an `UPPER_CASE` name, like `{BASE}` or `{styles::CARD}`) is
+  checked by value, already in `cargo check` and rust-analyzer.
+- A `TwVariant` placeholder is checked against every variant its type can hold. The macro doesn't know
+  the type, only the compiler does, so this check runs when the code is built (`cargo build`,
+  `dx serve`), not in `cargo check`.
+- Any other `Tw` value (`{item.bg_class()}`, a `let`) and `unchecked(…)` take no part in conflict
+  checks: their classes are only known at runtime.
 
-The literal classes are checked. Each `{...}` must stand for whole classes separated by spaces, so
-`p-{n}` (a class assembled at runtime) is an error. What the placeholders contain isn't checked yet;
-that's the planned `Tw` type. Note that rsx merges several `class:` attributes only when all of them
-are plain format literals, so put conditional parts into the one `tw_fmt!`:
-`tw_fmt!("{BASE} {}", if full { "w-full" } else { "" })`.
+rsx merges several `class:` attributes only when all of them are plain format literals, so put
+conditional parts into the one `tw_fmt!`: `tw_fmt!("{BASE} {}", full.then_some(W_FULL))`.
 
-Both fail to compile when a class:
+All three fail to compile when a class:
 
 | Problem | Example | Error |
 |---|---|---|
@@ -101,7 +135,7 @@ shape) and 2,324 variant forms. Current result: no disagreements.
    writes `tw-manifest.json`. In CI, run the same command with `--check`: it fails if the
    manifest is stale. `--report` also lists legacy elements that Tailwind already styles. The
    legacy CSS must exist first, so if it's a build output, run the check after the build.
-4. Depend on `tailwind-typed`. The macro uses the nearest `tw-manifest.json` in the compiling crate's
+4. Depend on `tailwind-typed` (with `features = ["dioxus"]` for `class: tw!(…)` in rsx). The macro uses the nearest `tw-manifest.json` in the compiling crate's
    directory or its parents, or `$TAILWIND_TYPED_MANIFEST` (relative to the crate). Cargo rebuilds
    the crates that use `tw!` when the manifest changes.
 
@@ -109,9 +143,8 @@ shape) and 2,324 variant forms. Current result: no disagreements.
 
 - Error spans cover the whole string literal, because stable Rust can't point inside one. The
   message repeats the literal and underlines the offending class.
-- Only literal text is checked. Values interpolated into `tw_fmt!`, and runtime-built strings, are
-  not. The planned `Tw` type will require placeholders to be checked class lists, which will also let
-  conflicts across fragments be detected.
+- Conflicts across `tw_fmt!` parts are checked only for `const` and `TwVariant` placeholders (see
+  above), and the `TwVariant` check only runs in a full build.
 - The manifest isn't embedded anywhere. An unused function's `include_bytes!` only makes cargo
   rebuild when it changes. Measured: 200 `tw!` calls add 34 KB to a debug rlib and nothing to the
   native or wasm binary.

@@ -164,6 +164,37 @@ pub fn check(m: &Manifest, input: &str) -> Vec<Diagnostic> {
     diags
 }
 
+/// One class's identity for conflict detection across `tw_fmt!` fragments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassKey {
+    pub class: String,
+    /// Equal keys = same variant context, same `!`, same property set: the
+    /// classes conflict (the rule [`check`] applies within one literal).
+    pub key: u64,
+    pub props: Vec<String>,
+}
+
+/// Conflict keys of the valid classes in `input` whose properties are known.
+/// Classes [`check`] rejects, or whose properties are unknown, have none.
+pub fn class_keys(m: &Manifest, input: &str) -> Vec<ClassKey> {
+    tokenize(input)
+        .into_iter()
+        .filter_map(|(_, token)| {
+            let c = parse_candidate(token);
+            let Ok(Props::Known(props)) = resolve(m, c.utility) else { return None };
+            let mut ctx: Vec<&str> = c.variants.iter().map(|(_, v)| *v).collect();
+            ctx.sort_unstable();
+            let identity = format!("{}|{}|{}", ctx.join(":"), c.important, props.join(","));
+            Some(ClassKey { class: token.to_string(), key: fnv1a(identity.as_bytes()), props })
+        })
+        .collect()
+}
+
+/// FNV-1a, 64 bit: stable across compiler runs and platforms (unlike `DefaultHasher`).
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
 fn tokenize(input: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
     let mut start = None;

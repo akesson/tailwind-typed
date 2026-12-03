@@ -14,26 +14,48 @@ error: unknown utility `font-medum`: Tailwind 4.1.5 generates nothing for it; di
 7 |     let _ = tw_fmt!("{extra} font-medum");
   |                     ^^^^^^^^^^^^^^^^^^^^
 
+error: `{extra:>4}`: format specs don't apply to class lists
+         |  {extra:>4} p-2
+         |  ^^^^^^^^^^
+ --> tests/ui/fail_fmt.rs:8:21
+  |
+8 |     let _ = tw_fmt!("{extra:>4} p-2");
+  |                     ^^^^^^^^^^^^^^^^
+
+error: no argument for `{}`
+         |  {} {} p-2
+         |     ^^
+ --> tests/ui/fail_fmt.rs:9:21
+  |
+9 |     let _ = tw_fmt!("{} {} p-2", extra);
+  |                     ^^^^^^^^^^^
+
+error: argument never used in the tw_fmt! string
+  --> tests/ui/fail_fmt.rs:10:28
+   |
+10 |     let _ = tw_fmt!("p-2", extra);
+   |                            ^^^^^
+
 error: not a Rust expression: cannot parse string into token stream
          |  {s.len(} p-2
          |  ^^^^^^^^
-  --> tests/ui/fail_fmt.rs:11:21
+  --> tests/ui/fail_fmt.rs:14:21
    |
-11 |     let _ = tw_fmt!("{s.len(} p-2");
+14 |     let _ = tw_fmt!("{s.len(} p-2");
    |                     ^^^^^^^^^^^^^^
 
-error: `{s.len()}` is glued to a class: interpolate whole class lists separated by spaces, so every class is written out where tw! can check it
-         |  p-{s.len()}
-         |    ^^^^^^^^^
-  --> tests/ui/fail_fmt.rs:12:21
+error: `{s.as_str()}` is glued to a class: interpolate whole class lists separated by spaces, so every class is written out where tw! can check it
+         |  p-{s.as_str()}
+         |    ^^^^^^^^^^^^
+  --> tests/ui/fail_fmt.rs:15:21
    |
-12 |     let _ = tw_fmt!("p-{s.len()}");
-   |                     ^^^^^^^^^^^^^
+15 |     let _ = tw_fmt!("p-{s.as_str()}");
+   |                     ^^^^^^^^^^^^^^^^
 
 error: unknown utility `font-medum`: Tailwind 4.1.5 generates nothing for it; did you mean `font-medium`?
          |  flex font-medum
          |       ^^^^^^^^^^
-  --> tests/ui/fail_fmt.rs:15:33
+  --> tests/ui/fail_fmt.rs:18:33
    |
-15 |     let _ = tailwind_typed::tw!(r#"flex font-medum"#);
+18 |     let _ = tailwind_typed::tw!(r#"flex font-medum"#);
    |                                 ^^^^^^^^^^^^^^^^^^^^

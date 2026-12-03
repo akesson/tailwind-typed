@@ -15,4 +15,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", default-features = false, features = ["full", "parsing", "proc-macro", "printing"] }
+syn = { version = "2", default-features = false, features = ["full", "derive", "parsing", "proc-macro", "printing", "clone-impls"] }
