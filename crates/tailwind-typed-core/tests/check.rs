@@ -169,3 +169,67 @@ fn diagnostics_point_at_the_class() {
     let d = check(manifest(), input);
     assert_eq!(&input[d[0].start..d[0].end], "font-medum");
 }
+
+#[test]
+fn group_and_peer_markers() {
+    accepts("group flex group-focus:p-2");
+    accepts("group/item peer peer/email");
+    // markers set nothing, so they never conflict
+    accepts("group peer");
+    rejects("group/", "group/", "plain word");
+    rejects("md:group", "group", "unknown utility");
+}
+
+#[test]
+fn legacy_classes_when_allowed() {
+    let mut m = Manifest::from_json(
+        &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/tw-manifest.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(!check(&m, "card flex").is_empty());
+    m.legacy_classes = ["card".into(), "progress".into()].into();
+    assert!(check(&m, "card progress flex").is_empty());
+    // a variant or `!` would need a Tailwind rule
+    assert!(!check(&m, "md:card").is_empty());
+}
+
+/// The generator's input hashes match the macro's (same function, CRLF-insensitive),
+/// so a fresh manifest is never reported stale.
+#[test]
+fn fixture_inputs_are_not_stale() {
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture"));
+    assert!(manifest().inputs.contains_key("tailwind.css"), "{:?}", manifest().inputs);
+    assert_eq!(manifest().stale_inputs(dir), Vec::<&str>::new());
+}
+
+/// Only the config fields the manifest is derived from make it stale.
+#[test]
+fn config_staleness_is_per_field() {
+    let dir = std::env::temp_dir().join(format!("tw-config-stale-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let m = manifest();
+    let config = m.config.as_ref().expect("the fixture records its config");
+    let mut fields = config.fields.clone();
+    fields.retain(|_, v| !v.is_null());
+    let write = |extra: &[(&str, serde_json::Value)]| {
+        let mut f = fields.clone();
+        f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        std::fs::write(dir.join(&config.path), serde_json::Value::Object(f).to_string()).unwrap();
+    };
+    write(&[]);
+    assert_eq!(m.stale_inputs(&dir), Vec::<&str>::new());
+    write(&[("lint", true.into()), ("inline", "x.txt".into())]);
+    assert_eq!(m.stale_inputs(&dir), Vec::<&str>::new());
+    write(&[("legacy", serde_json::json!(["other.css"]))]);
+    assert_eq!(m.stale_inputs(&dir), [config.path.as_str()]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn content_hash_ignores_line_endings() {
+    use tailwind_typed_core::content_hash;
+    assert_eq!(content_hash(b"a\r\nb\n"), content_hash(b"a\nb\n"));
+    assert_ne!(content_hash(b"a\nb\n"), content_hash(b"a\nc\n"));
+    // FNV-1a 32 test vector
+    assert_eq!(content_hash(b"a"), "e40c292c");
+}

@@ -1,4 +1,8 @@
-//! The checker's approximations vs what Tailwind 4.1.5 really does.
+//! The checker's approximations vs what Tailwind really does.
+//!
+//! By default against the checked-in 4.1.5 fixture; CI also runs it for other
+//! Tailwind versions with `TW_EXACT_MANIFEST` and `TW_EXACT_JSON` pointing at a
+//! manifest and `--resolve` output generated with that version.
 //!
 //! tests/fixture/exact.json is real Tailwind's answer for every utility in
 //! tests/fixture/corpus.txt (the class strings of a real Dioxus app with custom properties, colors and
@@ -10,14 +14,22 @@
 use std::collections::BTreeMap;
 use tailwind_typed_core::{resolve, Manifest, Props};
 
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture");
+
+/// The manifest and real Tailwind's answers to compare.
+fn fixture() -> (Manifest, BTreeMap<String, Option<Vec<String>>>) {
+    let path = |var: &str, file: &str| std::env::var(var).unwrap_or_else(|_| format!("{DIR}/{file}"));
+    let m =
+        Manifest::from_json(&std::fs::read_to_string(path("TW_EXACT_MANIFEST", "tw-manifest.json")).unwrap()).unwrap();
+    let exact = serde_json::from_str(&std::fs::read_to_string(path("TW_EXACT_JSON", "exact.json")).unwrap()).unwrap();
+    (m, exact)
+}
+
 #[test]
 fn approximations_match_tailwind() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture");
-    let m = Manifest::from_json(&std::fs::read_to_string(format!("{dir}/tw-manifest.json")).unwrap()).unwrap();
-    let exact: BTreeMap<String, Option<Vec<String>>> =
-        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/exact.json")).unwrap()).unwrap();
+    let (m, exact) = fixture();
 
-    let corpus = std::fs::read_to_string(format!("{dir}/corpus.txt")).unwrap();
+    let corpus = std::fs::read_to_string(format!("{DIR}/corpus.txt")).unwrap();
     let (mut false_reject, mut false_accept, mut wrong_props, mut unknown) = (vec![], vec![], vec![], 0);
     for (class, truth) in corpus.lines().map(|c| (c, &exact[c])) {
         match (resolve(&m, class), truth) {
@@ -49,11 +61,8 @@ fn approximations_match_tailwind() {
 /// accepted or rejected exactly as Tailwind does.
 #[test]
 fn variants_match_tailwind() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture");
-    let m = Manifest::from_json(&std::fs::read_to_string(format!("{dir}/tw-manifest.json")).unwrap()).unwrap();
-    let exact: BTreeMap<String, Option<Vec<String>>> =
-        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/exact.json")).unwrap()).unwrap();
-    let variants = std::fs::read_to_string(format!("{dir}/variants.txt")).unwrap();
+    let (m, exact) = fixture();
+    let variants = std::fs::read_to_string(format!("{DIR}/variants.txt")).unwrap();
     let mut wrong = vec![];
     for class in variants.lines() {
         // The fixture bans `hover`; a ban is a deliberate rejection, not a disagreement.

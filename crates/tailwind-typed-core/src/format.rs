@@ -13,7 +13,7 @@ pub struct Placeholder {
 pub struct Format {
     /// The literal with every placeholder blanked (same byte offsets): what gets checked.
     pub checked: String,
-    /// The literal text between placeholders (one more than placeholders), still escaped.
+    /// The literal text between placeholders (one more than placeholders), as written.
     pub pieces: Vec<String>,
     pub placeholders: Vec<Placeholder>,
 }
@@ -28,9 +28,13 @@ pub fn parse_format(value: &str) -> Result<Format, Diagnostic> {
     let mut placeholders = Vec::new();
     let mut i = 0;
     let mut copied = 0;
+    let glued = |i: usize| i > 0 && !bytes[i - 1].is_ascii_whitespace();
     while i < bytes.len() {
         match bytes[i] {
             b'{' | b'}' if bytes.get(i + 1) == Some(&bytes[i]) => i += 2,
+            // A brace inside a class (`content-['}']`) is a character of it.
+            b'}' if glued(i) => i += 1,
+            b'{' if glued(i) && matching_brace(bytes, i).is_none() => i += 1,
             b'}' => {
                 return Err(Diagnostic {
                     start: i,
@@ -116,5 +120,20 @@ fn has_format_spec(inner: &str) -> bool {
             arg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_format;
+
+    #[test]
+    fn braces_in_a_class_are_text() {
+        let f = parse_format("content-['{'] {x} content-['}'] content-['{{']").unwrap();
+        assert_eq!(f.pieces, ["content-['{'] ", " content-['}'] content-['{{']"]);
+        assert_eq!(f.placeholders[0].inner, "x");
+        // a balanced placeholder glued to a class is still an error
+        assert!(parse_format("p-{size}").err().unwrap().message.contains("glued"));
+        assert!(parse_format("p-2 }").is_err());
     }
 }

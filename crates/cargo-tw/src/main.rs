@@ -1,9 +1,15 @@
 //! `cargo tw`: project tools for tailwind-typed.
 //!
-//!   cargo tw manifest [--check] [--report]  generate / verify tw-manifest.json (needs Node)
-//!   cargo tw fmt [--check]                  sort classes in `tw!`/`tw_fmt!`/`#[tw]` literals (needs Node)
-//!   cargo tw inline [--check]               write @source inline(…) with every checked class
-//!   cargo tw dead                           legacy CSS classes no source mentions (needs Node)
+//! ```text
+//! cargo tw init [--input <css>]           write tailwind-typed.json and generate the manifest
+//! cargo tw manifest [--check] [--report]  generate / verify tw-manifest.json (needs Node)
+//! cargo tw fmt [--check]                  sort classes in `tw!`/`tw_fmt!`/`#[tw]` literals (needs Node)
+//! cargo tw inline [--check]               write @source inline(…) with every checked class
+//! cargo tw lint                           list rsx `class: "…"` strings nothing checks
+//! cargo tw migrate [--check]              wrap the `class: "…"` strings that pass the check in `tw!`
+//! cargo tw dead                           legacy CSS classes no source mentions (needs Node)
+//! cargo tw check                          every `--check` above, plus `lint` if enabled: for CI
+//! ```
 //!
 //! All take `--config <tailwind-typed.json>`; by default the nearest one in the
 //! current directory or its parents. Sources are the `.rs` files under the
@@ -16,8 +22,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "usage: cargo tw <manifest [--check] [--report] | fmt [--check] | inline [--check] | dead> [--config <path>]";
+const USAGE: &str = "usage: cargo tw <init [--input <css>] | manifest [--check] [--report] | fmt [--check] \
+                     | inline [--check] | lint | migrate [--check] | dead | check> [--config <path>]";
 
 fn main() -> ExitCode {
     match run() {
@@ -40,22 +46,76 @@ fn run() -> Result<bool, String> {
         Some(i) => {
             let c = PathBuf::from(args.get(i + 1).ok_or(USAGE)?);
             args.drain(i..i + 2);
-            c
+            Some(c)
         }
-        None => find_config()?,
+        None => None,
     };
-    let config = config.canonicalize().map_err(|e| format!("{}: {e}", config.display()))?;
-    let root = config.parent().expect("a file has a parent").to_path_buf();
     let (cmd, flags) = args.split_first().ok_or(USAGE)?;
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    if cmd == "init" {
+        return init(config, &flags);
+    }
+    let config = match config {
+        Some(c) => c,
+        None => find_config()?,
+    };
+    let config = canonical(&config)?;
+    let root = config.parent().expect("a file has a parent").to_path_buf();
     let check = flags.contains(&"--check");
     match cmd.as_str() {
         "manifest" => generator::run(&config, &flags),
         "fmt" => fmt(&config, &root, check),
         "inline" => inline(&config, &root, check),
+        "lint" => lint(&root),
+        "migrate" => migrate(&config, &root, check),
         "dead" => dead(&config, &root),
+        "check" => check_all(&config, &root),
         _ => Err(USAGE.into()),
     }
+}
+
+/// `"<path>: <error>"`, for `map_err`.
+pub(crate) fn at<E: std::fmt::Display>(p: &Path) -> impl Fn(E) -> String + '_ {
+    move |e| format!("{}: {e}", p.display())
+}
+
+/// The absolute path, without Windows' `\\?\` prefix (which Node and error
+/// messages don't need).
+fn canonical(p: &Path) -> Result<PathBuf, String> {
+    let c = p.canonicalize().map_err(at(p))?;
+    let s = c.to_string_lossy();
+    Ok(match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => c,
+    })
+}
+
+/// The config as JSON.
+pub(crate) fn read_config(config: &Path) -> Result<serde_json::Value, String> {
+    serde_json::from_str(&std::fs::read_to_string(config).map_err(at(config))?).map_err(at(config))
+}
+
+/// The manifest the config writes, if it exists; an error if it is stale (as
+/// `tw!` would report).
+fn load_manifest(config: &Path, root: &Path) -> Result<Option<tailwind_typed_core::Manifest>, String> {
+    let cfg = read_config(config)?;
+    let rel = cfg.get("manifest").and_then(|v| v.as_str()).unwrap_or(tailwind_typed_core::MANIFEST_FILE);
+    // `~/…` as the generator reads it.
+    let path = match (rel.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => root.join(rel),
+    };
+    let Ok(json) = std::fs::read_to_string(&path) else { return Ok(None) };
+    let manifest = tailwind_typed_core::Manifest::from_json(&json).map_err(at(&path))?;
+    let stale = manifest.stale_inputs(path.parent().unwrap_or(root));
+    if !stale.is_empty() {
+        return Err(format!(
+            "{} is stale: {} changed since it was generated; regenerate it with `cargo tw manifest`",
+            path.display(),
+            stale.join(", ")
+        ));
+    }
+    Ok(Some(manifest))
 }
 
 fn find_config() -> Result<PathBuf, String> {
@@ -209,7 +269,7 @@ fn fmt(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
         for (range, new) in list.iter().rev() {
             out.replace_range(range.clone(), new);
         }
-        std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(path, out).map_err(at(path))?;
         println!("sorted {} literal(s) in {}", list.len(), rel(root, path));
     }
     if skipped > 0 {
@@ -234,7 +294,17 @@ fn checked_classes(root: &Path) -> BTreeSet<String> {
             let Some(value) = literals::value(&src[l.start..l.end]) else { continue };
             let checked = if l.format {
                 match tailwind_typed_core::format::parse_format(&value) {
-                    Ok(f) => f.checked,
+                    Ok(f) => {
+                        // `{if full { "w-full" } else { "" }}`: branches the macro checks
+                        for ph in &f.placeholders {
+                            if let Ok(e) = syn::parse_str::<syn::Expr>(&ph.inner) {
+                                for lit in tailwind_typed_core::tails::literals(&e) {
+                                    classes.extend(lit.value().split_whitespace().map(str::to_string));
+                                }
+                            }
+                        }
+                        f.checked
+                    }
                     Err(_) => continue, // the macro rejects it
                 }
             } else {
@@ -251,8 +321,7 @@ fn checked_classes(root: &Path) -> BTreeSet<String> {
 /// input, Tailwind then generates exactly those classes and nothing for words
 /// in legacy class strings.
 fn inline(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
-    let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(config).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("{}: {e}", config.display()))?;
+    let cfg = read_config(config)?;
     let out = cfg
         .get("inline")
         .and_then(|v| v.as_str())
@@ -271,7 +340,7 @@ fn inline(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
         eprintln!("{} is stale; run `cargo tw inline`", rel(root, &out));
         return Ok(false);
     }
-    std::fs::write(&out, css).map_err(|e| format!("{}: {e}", out.display()))?;
+    std::fs::write(&out, css).map_err(at(&out))?;
     println!("wrote {} ({} classes)", rel(root, &out), classes.len());
     Ok(true)
 }
@@ -283,14 +352,25 @@ fn dead(config: &Path, root: &Path) -> Result<bool, String> {
     let legacy: Vec<String> = serde_json::from_str(&generator::query(config, "--legacy-classes", "")?)
         .map_err(|e| format!("unexpected --legacy-classes output: {e}"))?;
     let mut unused: std::collections::HashSet<&str> = legacy.iter().map(String::as_str).collect();
+    // Legacy classes the manifest lets tw! literals use (`allow_legacy_classes`).
+    let in_tw: std::collections::HashSet<String> =
+        load_manifest(config, root)?.map(|m| m.legacy_classes.into_iter().collect()).unwrap_or_default();
     for path in sources(root, &["rs", "html", "js", "mjs", "ts", "jsx", "tsx"]) {
         let Ok(mut src) = std::fs::read_to_string(&path) else { continue };
         if path.extension().is_some_and(|e| e == "rs")
             && (src.contains("tw!") || src.contains("tw_fmt!") || src.contains("#[tw("))
         {
-            // Inside tw! literals a class is a Tailwind use, not a legacy one.
+            // Inside tw! literals a class is a Tailwind use, not a legacy one,
+            // unless it's a legacy class Tailwind doesn't know.
             if let Ok(lits) = literals::find(&src) {
                 for l in lits.iter().rev() {
+                    if !in_tw.is_empty() {
+                        for class in literals::value(&src[l.start..l.end]).unwrap_or_default().split_whitespace() {
+                            if in_tw.contains(class) {
+                                unused.remove(class);
+                            }
+                        }
+                    }
                     src.replace_range(l.start..l.end, &" ".repeat(l.end - l.start));
                 }
             }
@@ -319,9 +399,254 @@ fn dead(config: &Path, root: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+// ---------------------------------------------------------------------------
+
+/// rsx `class: "…"` strings nothing checks, and `unchecked(…)` uses. Fails
+/// when there is a raw class string.
+fn lint(root: &Path) -> Result<bool, String> {
+    let mut raw = 0;
+    let mut unchecked = 0;
+    for path in sources(root, &["rs"]) {
+        let Ok(src) = std::fs::read_to_string(&path) else { continue };
+        if !src.contains("class") && !src.contains("unchecked") {
+            continue;
+        }
+        let (found, calls) = match literals::raw_classes(&src) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("warning: skipping {}: {e}", path.display());
+                continue;
+            }
+        };
+        for r in &found {
+            println!(
+                "{}:{}: unchecked class string {}",
+                rel(root, &path),
+                line_of(&src, r.start),
+                &src[r.start..r.end]
+            );
+        }
+        for at in &calls {
+            println!("{}:{}: note: unchecked(…)", rel(root, &path), line_of(&src, *at));
+        }
+        raw += found.len();
+        unchecked += calls.len();
+    }
+    if raw > 0 {
+        eprintln!(
+            "{raw} class string(s) nothing checks; use tw!(\"…\") or tw_fmt!(\"…\") (`cargo tw migrate` wraps those that pass)"
+        );
+    } else {
+        println!("no unchecked class strings ({unchecked} deliberate unchecked(…) use(s))");
+    }
+    Ok(raw == 0)
+}
+
+/// Rewrites rsx `class: "…"` strings that pass the check to `class: tw!("…")`,
+/// importing `tw` where the file doesn't. Strings with `{…}` (rsx formatting)
+/// or that fail the check are listed and left alone.
+fn migrate(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
+    let manifest = load_manifest(config, root)?.ok_or("no manifest yet; run `cargo tw manifest` first")?;
+    let (mut wrapped, mut left) = (0, 0);
+    for path in sources(root, &["rs"]) {
+        let Ok(src) = std::fs::read_to_string(&path) else { continue };
+        if !src.contains("class") {
+            continue;
+        }
+        let Ok((found, _)) = literals::raw_classes(&src) else { continue };
+        let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+        for r in &found {
+            let token = &src[r.start..r.end];
+            let line = line_of(&src, r.start);
+            let Some(value) = literals::value(token) else { continue };
+            if value.contains('{') {
+                println!(
+                    "{}:{line}: left as is: {token} is formatted; use tw_fmt! with checked parts",
+                    rel(root, &path)
+                );
+                left += 1;
+                continue;
+            }
+            match tailwind_typed_core::check(&manifest, &value).first() {
+                None => {
+                    if check {
+                        println!("{}:{line}: can be wrapped in tw!: {token}", rel(root, &path));
+                    }
+                    edits.push((r.start..r.end, format!("tw!({token})")))
+                }
+                Some(d) => {
+                    println!("{}:{line}: left as is: {token}: {}", rel(root, &path), d.message);
+                    left += 1;
+                }
+            }
+        }
+        if edits.is_empty() {
+            continue;
+        }
+        wrapped += edits.len();
+        if check {
+            continue;
+        }
+        let mut out = src.clone();
+        for (range, new) in edits.iter().rev() {
+            out.replace_range(range.clone(), new);
+        }
+        // The import goes before every edit, so its offset holds in `out`.
+        if let Some((at, line)) = tw_import_at(&src) {
+            out.insert_str(at, line);
+        }
+        std::fs::write(&path, out).map_err(at(&path))?;
+        println!("wrapped {} class string(s) in {}", edits.len(), rel(root, &path));
+    }
+    eprintln!("{wrapped} class string(s) {}, {left} left as is", if check { "can be wrapped" } else { "wrapped" });
+    Ok(!(check && wrapped > 0))
+}
+
+/// The `use tailwind_typed::tw;` line to insert into `src`, and where: after
+/// its shebang, inner attributes and `//!` docs, before any class string. `None`
+/// if `src` already brings `tw` into scope (`use tailwind_typed::tw;`,
+/// `{tw, Tw}`, a glob) or doesn't parse.
+fn tw_import_at(src: &str) -> Option<(usize, &'static str)> {
+    use syn::spanned::Spanned;
+    fn names_tw(t: &syn::UseTree, under: bool) -> bool {
+        match t {
+            syn::UseTree::Path(p) => names_tw(&p.tree, under || p.ident == "tailwind_typed"),
+            syn::UseTree::Name(n) => under && n.ident == "tw",
+            syn::UseTree::Rename(r) => under && r.rename == "tw",
+            syn::UseTree::Glob(_) => under,
+            syn::UseTree::Group(g) => g.items.iter().any(|i| names_tw(i, under)),
+        }
+    }
+    const USE: &str = "use tailwind_typed::tw;\n";
+    let file = syn::parse_file(src).ok()?;
+    if file.items.iter().any(|i| matches!(i, syn::Item::Use(u) if names_tw(&u.tree, false))) {
+        return None;
+    }
+    // `parse_file` strips a BOM and a shebang line (up to its newline): its
+    // offsets start after them.
+    let bom = if src.starts_with('\u{feff}') { 3 } else { 0 };
+    let rest = &src[bom..];
+    let shebang = rest.starts_with("#!") && !rest.starts_with("#![");
+    let offset = bom + if shebang { rest.find('\n').unwrap_or(rest.len()) } else { 0 };
+    let Some(end) = file.attrs.iter().map(|a| a.span().byte_range().end).max() else {
+        return Some(if shebang { ((offset + 1).min(src.len()), USE) } else { (bom, USE) });
+    };
+    let end = (end + offset).min(src.len());
+    let line_end = src[end..].find('\n').map_or(src.len(), |n| end + n);
+    if src[end..line_end].trim().is_empty() {
+        Some(((line_end + 1).min(src.len()), USE))
+    } else {
+        // Code on the attribute's line: break the line right after it.
+        Some((end, "\nuse tailwind_typed::tw;\n"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+/// Writes `tailwind-typed.json` in the current directory (or `--config`) and
+/// generates the manifest.
+fn init(config: Option<PathBuf>, flags: &[&str]) -> Result<bool, String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let config = config.unwrap_or_else(|| cwd.join("tailwind-typed.json"));
+    if config.exists() {
+        return Err(format!("{} already exists", config.display()));
+    }
+    let dir = config.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(&cwd).to_path_buf();
+    let dir = canonical(&dir)?;
+    let input = match flags.iter().position(|f| *f == "--input") {
+        Some(i) => PathBuf::from(flags.get(i + 1).ok_or(USAGE)?),
+        None => {
+            // The stylesheet that imports Tailwind.
+            let found: Vec<PathBuf> = sources(&dir, &["css"])
+                .into_iter()
+                .filter(|p| {
+                    std::fs::read_to_string(p)
+                        .is_ok_and(|c| c.contains("@import \"tailwindcss\"") || c.contains("@import 'tailwindcss'"))
+                })
+                .collect();
+            match found.as_slice() {
+                [] => return Err("no stylesheet with `@import \"tailwindcss\"` found; pass --input <css>".into()),
+                [one] => one.clone(),
+                [first, rest @ ..] => {
+                    eprintln!(
+                        "using {}; also found {} (pass --input to choose)",
+                        rel(&dir, first),
+                        rest.iter().map(|p| rel(&dir, p).into_owned()).collect::<Vec<_>>().join(", ")
+                    );
+                    first.clone()
+                }
+            }
+        }
+    };
+    let input = canonical(&input)?;
+    let input = rel(&dir, &input).replace('\\', "/");
+    let cfg = format!(
+        "{{\n  \"tailwind_version\": {},\n  \"input\": {},\n  \"legacy\": [],\n  \"bans\": {{ \"variants\": {{}}, \"utilities\": {{}} }}\n}}\n",
+        serde_json::Value::from(generator::pinned_version()),
+        serde_json::Value::from(input)
+    );
+    std::fs::write(&config, cfg).map_err(at(&config))?;
+    println!("wrote {}", config.display());
+    let config = canonical(&config)?;
+    if !generator::run(&config, &[])? {
+        return Ok(false);
+    }
+    println!(
+        "\nnext:\n  \
+         - set \"tailwind_version\" to the Tailwind your build uses (now {})\n  \
+         - add `tailwind-typed` to your crates (features = [\"dioxus\"] for rsx)\n  \
+         - in CI: `cargo tw check`",
+        generator::pinned_version()
+    );
+    Ok(true)
+}
+
+/// Every check, for CI: the manifest is fresh, literals are sorted, the
+/// inline file is current (if configured), and with `"lint": true` no class
+/// string goes unchecked.
+fn check_all(config: &Path, root: &Path) -> Result<bool, String> {
+    let cfg = read_config(config)?;
+    let mut ok = generator::run(config, &["--check"])?;
+    ok &= fmt(config, root, true)?;
+    if cfg.get("inline").is_some() {
+        ok &= inline(config, root, true)?;
+    }
+    if cfg.get("lint").and_then(|v| v.as_bool()) == Some(true) {
+        ok &= lint(root)?;
+    }
+    Ok(ok)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::runs;
+    use super::{runs, tw_import_at};
+
+    #[test]
+    fn finds_tw_imports() {
+        assert_eq!(tw_import_at("use tailwind_typed::tw;"), None);
+        assert_eq!(tw_import_at("use tailwind_typed::{tw_fmt, tw, Tw};"), None);
+        assert_eq!(tw_import_at("use tailwind_typed::*;"), None);
+        assert_eq!(tw_import_at("use tailwind_typed::{tw_fmt, Tw};").map(|x| x.0), Some(0));
+        assert_eq!(tw_import_at("use other::tw;").map(|x| x.0), Some(0));
+    }
+
+    #[test]
+    fn use_goes_after_inner_attributes() {
+        let src = "//! Docs.\n//! More.\n#![allow(x, y = \"]\")]\n\nuse a::b;\n";
+        assert_eq!(&src[tw_import_at(src).unwrap().0..], "\nuse a::b;\n");
+        let insert = |src: &str| {
+            let (at, line) = tw_import_at(src).unwrap();
+            format!("{}{line}{}", &src[..at], &src[at..])
+        };
+        assert_eq!(insert("fn f() {}"), "use tailwind_typed::tw;\nfn f() {}");
+        assert_eq!(insert("\u{feff}fn f() {}"), "\u{feff}use tailwind_typed::tw;\nfn f() {}");
+        assert_eq!(insert("#!/usr/bin/env x\nfn f() {}"), "#!/usr/bin/env x\nuse tailwind_typed::tw;\nfn f() {}");
+        assert_eq!(
+            insert("#!/usr/bin/env x\n#![allow(x)]\nfn f() {}"),
+            "#!/usr/bin/env x\n#![allow(x)]\nuse tailwind_typed::tw;\nfn f() {}"
+        );
+        assert_eq!(insert("#![allow(x)] fn f() {}"), "#![allow(x)]\nuse tailwind_typed::tw;\n fn f() {}");
+    }
 
     #[test]
     fn backslash_only_blocks_non_raw_literals() {

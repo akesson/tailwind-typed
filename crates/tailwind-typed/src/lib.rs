@@ -14,12 +14,16 @@
 //! rsx! { span { class: tw_fmt!("{BADGE} px-2 {size}") } }
 //! ```
 //!
-//! - `tw!("…")` checks a literal and expands to a [`Tw`] constant.
+//! - `tw!("…")` checks a literal and expands to a [`Tw`] constant;
+//!   `tw!("{BASE} p-4")` joins other `Tw` consts at compile time.
 //! - `#[derive(TwVariant)]` checks one literal per enum variant; `size.tw()`
 //!   returns the variant's [`Tw`].
-//! - `tw_fmt!("…")` checks its literal classes and expands to a `String`. Every `{…}` must be a checked class list ([`TwClasses`]): a
-//!   [`Tw`], a `TwVariant` enum, an `Option` of those, or [`unchecked`] for a
-//!   string built elsewhere. Conflicts between the parts are compile errors too.
+//! - `tw_fmt!("…")` checks its literal classes and expands to a [`TwString`].
+//!   Every `{…}` must be a checked class list ([`TwClasses`]): a [`Tw`], a
+//!   [`TwString`], a `TwVariant` enum, a string literal (also in `if`/`match`
+//!   branches), an `Option` of those, or [`unchecked`] for a string built
+//!   elsewhere. Conflicts between the parts are compile errors where the
+//!   classes are known at compile time, and debug-build panics otherwise.
 //!
 //! A class fails to compile when it:
 //!
@@ -57,6 +61,11 @@ impl Tw {
 
     /// The classes, whitespace collapsed.
     pub const fn as_str(&self) -> &'static str {
+        self.classes
+    }
+
+    #[doc(hidden)]
+    pub const fn __tw_str(&self) -> &'static str {
         self.classes
     }
 
@@ -102,12 +111,101 @@ impl PartialEq<&str> for Tw {
     }
 }
 
+/// A class list assembled by `tw_fmt!`: an owned string whose parts were all
+/// checked (or explicitly [`unchecked`]). It is itself a `tw_fmt!` placeholder,
+/// so helpers can return one and callers can compose it further.
+#[derive(Clone, Default)]
+pub struct TwString {
+    classes: String,
+    /// Conflict keys of every part, in debug builds (for the runtime check when composed).
+    keys: Vec<u64>,
+}
+
+impl TwString {
+    /// The classes.
+    pub fn as_str(&self) -> &str {
+        &self.classes
+    }
+}
+
+impl std::ops::Deref for TwString {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.classes
+    }
+}
+
+impl fmt::Display for TwString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.classes)
+    }
+}
+
+impl fmt::Debug for TwString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "tw_fmt!({:?})", self.classes)
+    }
+}
+
+impl AsRef<str> for TwString {
+    fn as_ref(&self) -> &str {
+        &self.classes
+    }
+}
+
+impl From<TwString> for String {
+    fn from(t: TwString) -> String {
+        t.classes
+    }
+}
+
+impl From<Tw> for TwString {
+    fn from(t: Tw) -> TwString {
+        TwString {
+            classes: t.classes.to_string(),
+            keys: if cfg!(debug_assertions) { t.keys.to_vec() } else { Vec::new() },
+        }
+    }
+}
+
+impl PartialEq for TwString {
+    fn eq(&self, other: &TwString) -> bool {
+        self.classes == other.classes
+    }
+}
+
+impl Eq for TwString {}
+
+impl std::hash::Hash for TwString {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.classes.hash(state)
+    }
+}
+
+impl PartialEq<str> for TwString {
+    fn eq(&self, other: &str) -> bool {
+        self.classes == other
+    }
+}
+
+impl PartialEq<&str> for TwString {
+    fn eq(&self, other: &&str) -> bool {
+        self.classes == *other
+    }
+}
+
+impl PartialEq<String> for TwString {
+    fn eq(&self, other: &String) -> bool {
+        &self.classes == other
+    }
+}
+
 /// What a `tw_fmt!` placeholder accepts.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a checked class list",
     label = "a tw_fmt! placeholder must be a checked class list",
-    note = "use tw!(\"…\"), a #[derive(TwVariant)] enum, an Option of those, \
-            or tailwind_typed::unchecked(…) for a class string built elsewhere"
+    note = "use a string literal, tw!(\"…\"), a #[derive(TwVariant)] enum, a TwString from tw_fmt!, \
+            an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere"
 )]
 pub trait TwClasses {
     /// Conflict keys of every value this type can hold, if the type alone
@@ -117,11 +215,36 @@ pub trait TwClasses {
 
     /// The class string.
     fn tw_str(&self) -> &str;
+
+    /// Conflict keys of this value's classes, for the debug-build runtime
+    /// check of `tw_fmt!` parts whose classes are only known at runtime.
+    #[doc(hidden)]
+    fn __tw_rt_keys(&self) -> &[u64] {
+        &[]
+    }
+
+    /// Both, for `tw_fmt!`.
+    #[doc(hidden)]
+    fn __tw_part(&self) -> (&str, &[u64]) {
+        (self.tw_str(), self.__tw_rt_keys())
+    }
 }
 
 impl TwClasses for Tw {
     fn tw_str(&self) -> &str {
         self.classes
+    }
+    fn __tw_rt_keys(&self) -> &[u64] {
+        self.keys
+    }
+}
+
+impl TwClasses for TwString {
+    fn tw_str(&self) -> &str {
+        &self.classes
+    }
+    fn __tw_rt_keys(&self) -> &[u64] {
+        &self.keys
     }
 }
 
@@ -130,6 +253,9 @@ impl<T: TwClasses + ?Sized> TwClasses for &T {
     fn tw_str(&self) -> &str {
         (**self).tw_str()
     }
+    fn __tw_rt_keys(&self) -> &[u64] {
+        (**self).__tw_rt_keys()
+    }
 }
 
 /// `None` contributes no classes: `tw_fmt!("{BASE} {}", full.then_some(W_FULL))`.
@@ -137,6 +263,9 @@ impl<T: TwClasses> TwClasses for Option<T> {
     const __TW_ALTS: Option<&'static [&'static [u64]]> = T::__TW_ALTS;
     fn tw_str(&self) -> &str {
         self.as_ref().map_or("", T::tw_str)
+    }
+    fn __tw_rt_keys(&self) -> &[u64] {
+        self.as_ref().map_or(&[], T::__tw_rt_keys)
     }
 }
 
@@ -164,10 +293,126 @@ impl dioxus_core::IntoAttributeValue for Tw {
     }
 }
 
+#[cfg(feature = "dioxus")]
+impl dioxus_core::IntoAttributeValue for TwString {
+    fn into_value(self) -> dioxus_core::AttributeValue {
+        dioxus_core::AttributeValue::Text(self.classes)
+    }
+}
+
 /// Used by the macro expansions. Not public API.
 #[doc(hidden)]
 pub mod __private {
     pub use crate::TwClasses;
+    use crate::TwString;
+
+    /// Ends a `tw_fmt!` in release builds: joins `pieces` (literal text and
+    /// parts, in order).
+    pub fn concat(pieces: &[&str]) -> TwString {
+        TwString { classes: pieces.concat(), keys: Vec::new() }
+    }
+
+    /// Ends a `tw_fmt!` in debug builds: joins `pieces`, checks the parts
+    /// against the literal classes and each other by their runtime values
+    /// (parts the compiler couldn't see, like a `let` or a method call), and
+    /// keeps the keys so a composed `TwString` is checked too.
+    /// `literal`: (class, key, reason); `parts`: (label, classes, keys, source),
+    /// where placeholders with the same source (`{0} … {0}`) repeat it on purpose.
+    #[track_caller]
+    pub fn finish(pieces: &[&str], literal: &[(&str, u64, &str)], parts: &[(&str, &str, &[u64], usize)]) -> TwString {
+        for (i, &(label, value, keys, src)) in parts.iter().enumerate() {
+            if let Some(&(class, _, reason)) = literal.iter().find(|l| keys.contains(&l.1)) {
+                panic!("tw_fmt!: `{class}` conflicts with a class in `{{{label}}}` (`{value}`): {reason}");
+            }
+            for &(other, other_value, other_keys, other_src) in &parts[i + 1..] {
+                if src != other_src && keys.iter().any(|k| other_keys.contains(k)) {
+                    match value.split_whitespace().find(|c| other_value.split_whitespace().any(|o| o == *c)) {
+                        Some(class) => panic!("tw_fmt!: `{{{label}}}` and `{{{other}}}` both contain `{class}`"),
+                        None => panic!(
+                            "tw_fmt!: `{{{label}}}` (`{value}`) and `{{{other}}}` (`{other_value}`) contain classes \
+                             that set the same properties; which one wins depends on stylesheet order"
+                        ),
+                    }
+                }
+            }
+        }
+        let mut keys: Vec<u64> = literal.iter().map(|l| l.1).collect();
+        for (_, _, k, _) in parts {
+            keys.extend_from_slice(k);
+        }
+        TwString { classes: pieces.concat(), keys }
+    }
+
+    /// Length of `parts` joined by single spaces, empty parts skipped.
+    pub const fn joined_len(parts: &[&str]) -> usize {
+        let (mut len, mut any, mut i) = (0, false, 0);
+        while i < parts.len() {
+            if !parts[i].is_empty() {
+                if any {
+                    len += 1;
+                }
+                len += parts[i].len();
+                any = true;
+            }
+            i += 1;
+        }
+        len
+    }
+
+    /// `parts` joined by single spaces, empty parts skipped (`N` = [`joined_len`]).
+    pub const fn join<const N: usize>(parts: &[&str]) -> [u8; N] {
+        let mut out = [0u8; N];
+        let (mut at, mut i) = (0, 0);
+        while i < parts.len() {
+            let p = parts[i].as_bytes();
+            if !p.is_empty() {
+                if at > 0 {
+                    out[at] = b' ';
+                    at += 1;
+                }
+                let mut j = 0;
+                while j < p.len() {
+                    out[at] = p[j];
+                    at += 1;
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// Joined class strings are whole `&str`s and spaces: valid UTF-8.
+    pub const fn utf8(bytes: &[u8]) -> &str {
+        match core::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => panic!("joined classes are UTF-8"),
+        }
+    }
+
+    pub const fn keys_len(sets: &[&[u64]]) -> usize {
+        let (mut len, mut i) = (0, 0);
+        while i < sets.len() {
+            len += sets[i].len();
+            i += 1;
+        }
+        len
+    }
+
+    pub const fn join_keys<const N: usize>(sets: &[&[u64]]) -> [u64; N] {
+        let mut out = [0u64; N];
+        let (mut at, mut i) = (0, 0);
+        while i < sets.len() {
+            let mut j = 0;
+            while j < sets[i].len() {
+                out[at] = sets[i][j];
+                at += 1;
+                j += 1;
+            }
+            i += 1;
+        }
+        out
+    }
 
     /// A type's alternatives, `&[]` when the type doesn't determine them.
     pub const fn alts(a: Option<&'static [&'static [u64]]>) -> &'static [&'static [u64]] {

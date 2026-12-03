@@ -3,9 +3,10 @@
 Tailwind v4 classes checked at compile time, against *your* Tailwind setup.
 
 ```rust
-use tailwind_typed::{tw, tw_fmt, unchecked, Tw, TwVariant};
+use tailwind_typed::{tw, tw_fmt, unchecked, Tw, TwString, TwVariant};
 
 const BADGE: Tw = tw!("inline-flex items-center gap-(--space-100) px-(--space-200)");
+const BADGE_LG: Tw = tw!("{BADGE} text-lg");                      // consts compose
 
 #[derive(TwVariant, Clone, Copy, PartialEq)]
 enum Size {
@@ -13,56 +14,82 @@ enum Size {
     #[tw("size-6")] Large,
 }
 
+fn badge(full: bool) -> TwString {
+    tw_fmt!("{BADGE} {}", if full { "w-full" } else { "w-auto" }) // branches are checked too
+}
+
 rsx! {
     span { class: BADGE, {text} }                                  // `dioxus` feature
-    span { class: tw_fmt!("{BADGE} bg-(--surface-raised) {size}"), {text} }
+    span { class: tw_fmt!("{} bg-(--surface-raised) {size}", badge(full)), {text} }
 }
 ```
 
 - `tw!("…")` checks the literal and expands to a `Tw` constant (whitespace collapsed; `.as_str()`,
   `Display`). Only the macros create a `Tw`, so holding one means the classes passed the check.
-- `#[derive(TwVariant)]` checks one literal per variant of a unit-only enum. `size.tw()` returns the
-  variant's `Tw`. It replaces hand-written `match self { Small => "size-4", … }` methods.
-- `tw_fmt!("…")` checks its literal classes and expands to a `String`. Every `{…}` must stand for whole
-  classes separated by spaces (`p-{n}` is an error) and be a checked class list:
+  `{CONST}` placeholders name other `Tw` (or `TwVariant`) consts and are joined at compile time:
+  `tw!("{BASE} p-4")` is a `const` and conflicts with `BASE` are errors.
+- `#[derive(TwVariant)]` checks one literal per variant of a unit-only enum (`{CONST}` works there
+  too). `size.tw()` returns the variant's `Tw`. It replaces hand-written
+  `match self { Small => "size-4", … }` methods.
+- `tw_fmt!("…")` checks its literal classes and expands to a `TwString`: an owned class list that
+  derefs to `&str`, converts `.into()` a `String`, and is itself a placeholder, so helpers can return
+  one and callers compose it. Every `{…}` must stand for whole classes separated by spaces (`p-{n}` is
+  an error) and be a checked class list:
 
   | Placeholder value | Example |
   |---|---|
-  | a `Tw` | `{BASE}`, `{item.bg_class()}` returning `Tw` |
+  | a `Tw` or `TwString` | `{BASE}`, `{item.bg_class()}` returning `Tw`, `{badge(full)}` |
   | a `TwVariant` enum | `{size}`, `{Size::Small}` |
-  | an `Option` of those, `None` adds nothing | `{}` with `full.then_some(W_FULL)` |
+  | a string literal, checked as a class list | `{}` with `"w-full"` |
+  | an `if`/`match` whose branches are those | `{}` with `if full { "w-full" } else { "w-auto" }` |
+  | an `Option` of those, `None` adds nothing | `{}` with `full.then_some("w-full")`, `if full { "w-full" }` |
   | a string from elsewhere, explicitly | `{}` with `unchecked(&props.class)` |
 
-  A plain `&str` or `String` is a compile error (`` `String` is not a checked class list ``).
+  A plain `&str` or `String` value is a compile error (`` `String` is not a checked class list ``).
   Placeholders may be any expression (`{item.bg_class()}`), `{}`/`{0}` take arguments as in `format!`.
-  An expression containing string literals needs a raw string (`tw_fmt!(r#"…"#)`) or a positional
-  argument.
+  String literals count as class lists where the expression can evaluate to them: an `if`/`match`
+  branch, a block's last expression, `Some(…)`, `.then_some(…)`, `.then(|| …)`. An `if` without `else`
+  makes the whole expression an `Option` (`None` when no branch applies), so it can sit in an
+  `else if` chain or a `match` arm next to plain branches. Inside the format string itself such an expression needs a
+  raw string (`tw_fmt!(r#"{if full { "w-full" } else { "" }}"#)`); an argument reads better.
 
 **Conflicts across parts.** `tw_fmt!` also checks the literal against the parts, and parts against
-each other, where the classes are known at compile time:
+each other:
 
 ```rust
 const BASE: Tw = tw!("flex p-4");
 tw_fmt!("{BASE} p-2")
 // error: `p-2` conflicts with a class in `{BASE}`: both set `padding`; which one wins depends on stylesheet order
 
+tw_fmt!("w-4 {}", if full { "w-full" } else { "" })
+// error (at "w-full"): `w-full` conflicts with `w-4` in the tw_fmt! string: both set `width`; …
+
 #[derive(TwVariant)] enum Size { #[tw("px-2")] Small, #[tw("px-4 h-8")] Large }
 tw_fmt!("px-3 {size}")
 // error: `px-3` conflicts with a class `{size}` can hold: both set `padding-inline`; …
 ```
 
-- A `const` placeholder (a path ending in an `UPPER_CASE` name, like `{BASE}` or `{styles::CARD}`) is
-  checked by value, already in `cargo check` and rust-analyzer. Such a const must be a `Tw` or a
-  `TwVariant` value (an `Option<Tw>` const is a compile error; bind it to a lowercase name first: `let maybe = MAYBE;`). For
-  `{Self::CARD}` and `{T::CLS}` the value check runs in a full build only.
+- String-literal branches are checked by the macro: errors point at the branch, already in
+  `cargo check` and rust-analyzer.
+- A `const` (a path ending in an `UPPER_CASE` name, like `{BASE}`, `{styles::CARD}`, or `W_FULL` in a
+  branch) is checked by value, also in `cargo check`. Such a const must be a `Tw` or a `TwVariant`
+  value (an `Option<Tw>` const is a compile error; bind it to a lowercase name first:
+  `let maybe = MAYBE;`). For `{Self::CARD}` and `{T::CLS}` the value check runs in a full build only.
 - A `TwVariant` placeholder is checked against every variant its type can hold. The macro doesn't know
   the type, only the compiler does, so this check runs when the code is built (`cargo build`,
   `dx serve`), not in `cargo check`.
-- Any other `Tw` value (`{item.bg_class()}`, a `let`) and `unchecked(…)` take no part in conflict
-  checks: their classes are only known at runtime.
+- Everything else (`{item.bg_class()}`, a `let`, a `TwString`) is only known at runtime. In debug
+  builds `tw_fmt!` checks it then and panics on a conflict:
+  `` tw_fmt!: `w-4` conflicts with a class in `{width(true)}` (`w-full`): both set `width`; … ``.
+  A `TwString` keeps its parts' conflict keys, so composing it is checked the same way. Release
+  builds skip this. `unchecked(…)` takes no part in any check, and an argument used twice
+  (`{0} … {0}`) is not a conflict with itself.
 
 rsx merges several `class:` attributes only when all of them are plain format literals, so put
-conditional parts into the one `tw_fmt!`: `tw_fmt!("{BASE} {}", full.then_some(W_FULL))`.
+conditional parts into the one `tw_fmt!`: `tw_fmt!("{BASE} {}", if full { "w-full" })`.
+
+`group` and `peer` (and `group/item`, `peer/email`) are accepted: they are the markers the
+`group-*:`/`peer-*:` variants select on, and set nothing themselves.
 
 All three fail to compile when a class:
 
@@ -79,15 +106,18 @@ All three fail to compile when a class:
 
 ## Where the knowledge comes from
 
-Nothing is a hand-written table. `generator/tw-manifest.mjs` loads the pinned Tailwind's design system
-(`__unstable__loadDesignSystem`) with your Tailwind input CSS and asks it:
+Nothing is a hand-written table. `generator/tw-manifest.mjs` loads the Tailwind design system
+(`__unstable__loadDesignSystem`) of the version you pin, with your Tailwind input CSS (its `@import`s,
+`@plugin`s and `@config`, resolved from your project like a bundler would), and asks it:
 
-- every class in `getClassList()`, and the CSS properties it sets (`candidatesToCss`);
+- every class in `getClassList()` and every static utility (deprecated ones like `break-words` are
+  left out of the list), and the CSS properties each sets (`candidatesToCss`);
 - for each functional root (`p`, `bg`, `border-t`, …), which value shapes it accepts. `getClassList()`
   leaves out valid classes like `p-13`, `w-7/9`, `opacity-37`, `bg-red-500/37` and every arbitrary
   value, so the generator probes one sample per shape. Arbitrary values are matched by the set of CSS
   data types they satisfy, using a port of Tailwind's `inferDataType` predicates (`datatype.rs`);
-- variants, and which children compound variants (`group-*`, `not-*`) accept;
+- variants, which children compound variants (`group-*`, `not-*`) accept, and how strictly a
+  version validates values (4.3 requires `data-[…]`/`aria-[…]` to form an attribute selector);
 - custom properties from `@theme` and the legacy CSS, with their values;
 - legacy classes Tailwind also generates, checked two ways:
   - **usage:** legacy `.X { }` adds or changes declarations on your Tailwind element. Values are
@@ -104,19 +134,29 @@ Nothing is a hand-written table. `generator/tw-manifest.mjs` loads the pinned Ta
   Because of the emission check, the manifest depends on whether the sources spell those few
   classes outside `tw!`. Adding or removing the last such spelling makes it stale.
 
-All of it goes into a checked-in `tw-manifest.json`. `tests/exact.rs` compares the macro's answers
-against real Tailwind for 19,071 utilities (the class strings of a real app, anonymized, plus every root × value
-shape) and 2,324 variant forms. Current result: no disagreements.
+All of it goes into a checked-in `tw-manifest.json`, one entry per line so it diffs and merges. It
+also records a hash of every project file it was derived from (the input CSS and what it imports,
+plugins, the legacy CSS) and the config fields it was generated from (not `lint` or `inline`). When one of them changes, the macro fails with
+`` tw-manifest.json is stale: app/tailwind.css changed since it was generated; regenerate it with `cargo tw manifest` ``
+instead of answering from outdated facts, and cargo rebuilds the crates that use the macros when
+those files change.
+
+`tests/exact.rs` compares the macro's answers against real Tailwind for 21,408 utilities (the class
+strings of a real app, anonymized, plus every root × value shape, including roots new in 4.3) and
+2,381 variant forms, for Tailwind 4.1.5, 4.1.18, 4.2.4 and 4.3.5. Current result: no
+disagreements.
 
 ## Setup
 
 1. Install the tool: `cargo install --git https://github.com/akesson/tailwind-typed cargo-tw`,
-   or the prebuilt binary of a tagged release (Linux and macOS):
+   or the prebuilt binary of a tagged release (Linux, macOS, Windows):
    `cargo binstall --git https://github.com/akesson/tailwind-typed cargo-tw`.
-   It embeds the Node generator and installs its pinned `tailwindcss` and `@tailwindcss/oxide` into
-   `~/.cache/tailwind-typed/` on first use, so Node.js and npm must be available. The pinned version
-   must match the Tailwind your build uses (`generator/package.json`).
-2. Add `tailwind-typed.json` next to where the manifest should live (the workspace root):
+   It embeds the Node generator and installs `tailwindcss` and `@tailwindcss/oxide` of the version in
+   `"tailwind_version"` into the user cache (`~/.cache/tailwind-typed/`, `%LOCALAPPDATA%` on Windows)
+   on first use, so Node.js and npm must be available. Set it to the Tailwind your build uses;
+   4.1.5 (the default) installs from a lockfile, other versions (tested: 4.1.18, 4.2.4, 4.3.5) from npm.
+2. In the workspace root, `cargo tw init` finds the stylesheet that imports Tailwind, writes
+   `tailwind-typed.json` and generates the manifest. A full config:
 
    ```json
    {
@@ -132,14 +172,22 @@ shape) and 2,324 variant forms. Current result: no disagreements.
    }
    ```
 
+   - `input`: the stylesheet with `@import "tailwindcss"`.
    - `legacy`: compiled CSS that is loaded alongside Tailwind. Optional.
+   - `allow_legacy_classes`: `true` lets `tw!` literals use legacy classes Tailwind doesn't know
+     (`tw!("card p-4")`), so they're typo-checked too. They set nothing as far as conflicts go.
+   - `manifest`: where to write the manifest (default `tw-manifest.json` next to the config).
+   - `inline`: the file `cargo tw inline` writes.
+   - `lint`: `true` makes `cargo tw check` also run `cargo tw lint`.
    - `extra_vars`: variables set outside CSS (inline styles). A trailing `*` matches a prefix.
    - `allow_collisions`: legacy collisions you have checked and accept, either as a list of classes
      (both checks) or per check: `{"overflow-hidden": "emission"}` (`"usage"`, `"emission"`, `"all"`).
    - `bans`: a banned variant also matches inside compound variants (`hover` bans `group-hover`).
-3. Generate: `cargo tw manifest` writes `tw-manifest.json`. In CI, run `cargo tw manifest --check`:
-   it fails if the manifest is stale. `--report` also lists legacy elements that Tailwind already
-   styles. The legacy CSS must exist first, so if it's a build output, run the check after the build.
+3. Regenerate with `cargo tw manifest` after changing the config or the CSS (the macro tells you).
+   In CI, run `cargo tw check`: it fails if the manifest is stale, a literal is unsorted or the
+   inline file is outdated. `cargo tw manifest --report` lists legacy elements that Tailwind already
+   styles. The legacy CSS must exist first, so if it's a build output, run the check after the build
+   (a missing legacy file doesn't make the macro report the manifest stale).
 4. Depend on `tailwind-typed` (with `features = ["dioxus"]` for `class: tw!(…)` in rsx). The macro uses the nearest `tw-manifest.json` in the compiling crate's
    directory or its parents, or `$TAILWIND_TYPED_MANIFEST` (relative to the crate). Cargo rebuilds
    the crates that use `tw!` when the manifest changes.
@@ -148,13 +196,18 @@ shape) and 2,324 variant forms. Current result: no disagreements.
 
 | Command | What it does |
 |---|---|
+| `cargo tw init [--input <css>]` | write `tailwind-typed.json` and generate the manifest |
 | `cargo tw manifest [--check] [--report]` | generate / verify `tw-manifest.json` |
 | `cargo tw fmt [--check]` | sort the classes in `tw!`, `tw_fmt!` and `#[tw]` literals into Tailwind's order |
 | `cargo tw inline [--check]` | write `@source inline("…")` with every class written in those literals |
+| `cargo tw lint` | list rsx `class: "…"` strings nothing checks, and `unchecked(…)` uses; fails on the former |
+| `cargo tw migrate [--check]` | wrap the `class: "…"` strings that pass the check in `tw!` |
 | `cargo tw dead` | list legacy CSS classes no source file spells out |
+| `cargo tw check` | `manifest --check`, `fmt --check`, `inline --check` (if configured), `lint` (if enabled) |
 
 All read `tailwind-typed.json` (the nearest one, or `--config`) and scan the `.rs` files under its
-directory, honoring `.gitignore`. The literals are found by lexing, so uses inside `rsx!` count.
+directory, honoring `.gitignore`. The literals are found by lexing, so uses inside `rsx!` count, and
+string literals in `tw_fmt!` argument branches count as class literals.
 
 - **fmt** uses Tailwind's own order (`getClassOrder`), the order prettier-plugin-tailwindcss produces:
   `"p-2 flex hover:p-4 mt-1"` → `"mt-1 flex p-2 hover:p-4"`. In `tw_fmt!` each run of classes
@@ -165,12 +218,37 @@ directory, honoring `.gitignore`. The literals are found by lexing, so uses insi
   classes, and nothing for words in legacy class strings (no new emission hazards). The trade-off:
   the file must be regenerated whenever a literal changes (`cargo tw inline --check` in CI), and
   classes passed through `unchecked(…)` are no longer generated.
+- **lint** finds the string right after `class:` in an element (`div { … }`); a component's `class`
+  prop (`Card { class: "…" }`) may take a plain string, so it is left out. `class: "{x} p-2"` (rsx formatting)
+  counts too: move it to `tw_fmt!`.
+- **migrate** rewrites `class: "flex p-2"` to `class: tw!("flex p-2")` and adds `use tailwind_typed::tw;`
+  where missing. Strings that fail the check (legacy classes, typos) or use rsx formatting are listed
+  and left alone. Run `cargo tw fmt` afterwards to sort them.
 - **dead** is a candidate list, not a deletion list. Classes inside `tw!` literals don't count as
-  uses (those are Tailwind's), and classes assembled at runtime (`format!`, derive macros that
-  build class names from a prefix) are reported although they're used.
+  uses (those are Tailwind's), except legacy classes allowed by `allow_legacy_classes`. Classes
+  assembled at runtime (`format!`, derive macros that build class names from a prefix) are reported
+  although they're used.
 
-Node is needed for `manifest`, `fmt` and `dead`: they ask Tailwind's design system or parse the
-legacy CSS with PostCSS. `inline` is pure Rust.
+Node is needed for `init`, `manifest`, `fmt` and `dead`: they ask Tailwind's design system or parse
+the legacy CSS with PostCSS. `inline`, `lint` and `migrate` are pure Rust.
+
+## Editor support
+
+The [Tailwind CSS IntelliSense](https://marketplace.visualstudio.com/items?itemName=bradlc.vscode-tailwindcss)
+extension completes and previews classes inside the macros with this in `.vscode/settings.json`:
+
+```json
+{
+  "tailwindCSS.includeLanguages": { "rust": "html" },
+  "tailwindCSS.experimental.classRegex": [
+    ["tw(?:_fmt)?!\\(([^)]*)\\)", "\"([^\"]*)\""],
+    ["#\\[tw\\(([^)]*)\\)\\]", "\"([^\"]*)\""]
+  ]
+}
+```
+
+rust-analyzer shows the macros' errors as you type, except the checks that need a full build (see
+above).
 
 ## Compile time
 
@@ -186,8 +264,12 @@ opt-level = 3
 
 - Error spans cover the whole string literal, because stable Rust can't point inside one. The
   message repeats the literal and underlines the offending class.
-- Conflicts across `tw_fmt!` parts are checked only for `const` and `TwVariant` placeholders (see
-  above), and the `TwVariant` check only runs in a full build.
+- Conflicts across `tw_fmt!` parts are compile errors for literal branches, `const`s and `TwVariant`
+  placeholders (see above); the `TwVariant` check only runs in a full build. Other parts are checked
+  at runtime, in debug builds only, and only on the values that actually occur.
+- `tw!` placeholders must be consts a `const` item can name: not `Self::X` or a generic `T::X`.
+- `{` and `}` start and end placeholders. A brace inside a class (`content-['{']`) is a character
+  of it, and `{{`/`}}` stay as written: the class is the one Tailwind finds in the source.
 - The manifest isn't embedded anywhere. An unused function's `include_bytes!` only makes cargo
   rebuild when it changes. Measured: 200 `tw!` calls add 34 KB to a debug rlib and nothing to the
   native or wasm binary.

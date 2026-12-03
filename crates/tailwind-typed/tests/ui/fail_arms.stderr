@@ -1,0 +1,46 @@
+error: unknown utility `w-ful`: Tailwind 4.1.5 generates nothing for it; did you mean `w-full`?
+         |  w-ful
+         |  ^^^^^
+ --> tests/ui/fail_arms.rs:7:41
+  |
+7 |     let _ = tw_fmt!("p-2 {}", if full { "w-ful" } else { "w-4" });
+  |                                         ^^^^^^^
+
+error: `w-full` conflicts with `w-4` in the tw_fmt! string: both set `width`; which one wins depends on stylesheet order
+ --> tests/ui/fail_arms.rs:8:41
+  |
+8 |     let _ = tw_fmt!("w-4 {}", if full { "w-full" } else { "" });
+  |                                         ^^^^^^^^
+
+error: `w-full` conflicts with `w-4` in `{argument 1}`: both set `width`; which one wins depends on stylesheet order
+ --> tests/ui/fail_arms.rs:9:45
+  |
+9 |     let _ = tw_fmt!("{} {}", full.then_some("w-full"), if full { "w-4" } else { "" });
+  |                                             ^^^^^^^^
+
+error: unknown utility `font-medum`: Tailwind 4.1.5 generates nothing for it; did you mean `font-medium`?
+         in the class list "font-medum" inside a placeholder
+  --> tests/ui/fail_arms.rs:13:21
+   |
+13 |     let _ = tw_fmt!(r#"{if full { "font-medum" } else { "" }} p-2"#);
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: a class list in a tw_fmt! argument takes no placeholders; use tw! with consts
+         |  {PAD}
+         |  ^^^^^
+  --> tests/ui/fail_arms.rs:14:31
+   |
+14 |     let _ = tw_fmt!("{} p-2", "{PAD}");
+   |                               ^^^^^^^
+
+error[E0080]: evaluation panicked: `{argument 0}` and `{PAD}` contain conflicting classes (same properties); which one wins depends on stylesheet order
+  --> tests/ui/fail_arms.rs:10:21
+   |
+10 |     let _ = tw_fmt!("{} {PAD}", if full { "p-2" } else { "" });
+   |                     ^^^^^^^^^^ evaluation of `main::_` failed here
+
+error[E0080]: evaluation panicked: `p-2` conflicts with a class `{argument 0}` can hold: both set `padding`; which one wins depends on stylesheet order
+  --> tests/ui/fail_arms.rs:12:21
+   |
+12 |     let _ = tw_fmt!("p-2 {}", full.then_some(PAD));
+   |                     ^^^^^^^^ evaluation of `main::_` failed here

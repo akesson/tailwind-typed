@@ -12,7 +12,7 @@ fn main() {
 struct Styles;
 impl Styles {
     const CARD: Tw = tw!("rounded p-4");
-    fn card(&self) -> String {
+    fn card(&self) -> tailwind_typed::TwString {
         tw_fmt!("{Self::CARD} p-2")
     }
 }

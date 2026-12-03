@@ -5,8 +5,10 @@ mod check;
 mod datatype;
 pub mod format;
 mod manifest;
+#[cfg(feature = "syn")]
+pub mod tails;
 
 pub use check::{
     check, check_classes, conflict_reason, fnv1a, resolve, tokenize, Checked, ClassKey, Diagnostic, Props,
 };
-pub use manifest::{Manifest, MANIFEST_VERSION};
+pub use manifest::{content_hash, Manifest, MANIFEST_FILE, MANIFEST_VERSION};

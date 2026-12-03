@@ -26,23 +26,33 @@ jobs:
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: aarch64-apple-darwin, os: macos-latest }
           - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - name: Tag matches the workspace version
         if: github.event_name == 'push'
+        shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           test "${GITHUB_REF_NAME}" = "v${version}" || { echo "tag ${GITHUB_REF_NAME} != v${version}"; exit 1; }
       - run: sudo apt-get install -y musl-tools
         if: runner.os == 'Linux'
       - run: rustup toolchain install && rustup target add ${{ matrix.target }}
+        shell: bash
       - run: cargo build --release --locked -p cargo-tw --target ${{ matrix.target }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
       - name: Runs
         if: "!contains(matrix.target, 'x86_64-apple')" # cross-compiled
+        shell: bash
         run: target/${{ matrix.target }}/release/cargo-tw tw manifest --check --config crates/tailwind-typed-core/tests/fixture/tailwind-typed.json
       - name: Package
-        run: tar -czf cargo-tw-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release cargo-tw
+        shell: bash
+        run: |
+          bin=cargo-tw; [[ "${{ matrix.target }}" == *windows* ]] && bin=cargo-tw.exe
+          tar -czf cargo-tw-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release "$bin"
       - uses: actions/upload-artifact@v4
         with:
           name: cargo-tw-${{ matrix.target }}

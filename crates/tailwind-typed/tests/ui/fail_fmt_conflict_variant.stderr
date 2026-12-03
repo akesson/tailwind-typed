@@ -2,7 +2,7 @@ error[E0080]: evaluation panicked: `px-3` conflicts with a class `{size}` can ho
   --> tests/ui/fail_fmt_conflict_variant.rs:13:21
    |
 13 |     let _ = tw_fmt!("px-3 flex {size}");
-   |                     ^^^^^^^^^^^^^^^^^^ evaluation of `main::__tw_check::<Size>::{constant#0}` failed here
+   |                     ^^^^^^^^^^^^^^^^^^ evaluation of `main::__tw_check::<Size>::{constant#1}` failed here
 
 note: erroneous constant encountered
   --> tests/ui/fail_fmt_conflict_variant.rs:13:21
