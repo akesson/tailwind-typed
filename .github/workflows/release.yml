@@ -29,7 +29,7 @@ jobs:
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Tag matches the workspace version
         if: github.event_name == 'push'
         shell: bash
@@ -41,7 +41,7 @@ jobs:
       - run: rustup toolchain install && rustup target add ${{ matrix.target }}
         shell: bash
       - run: cargo build --release --locked -p cargo-tw --target ${{ matrix.target }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Runs
@@ -53,7 +53,7 @@ jobs:
         run: |
           bin=cargo-tw; [[ "${{ matrix.target }}" == *windows* ]] && bin=cargo-tw.exe
           tar -czf cargo-tw-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release "$bin"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cargo-tw-${{ matrix.target }}
           path: cargo-tw-${{ matrix.target }}.tar.gz
@@ -65,7 +65,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - run: sha256sum cargo-tw-*.tar.gz > SHA256SUMS
