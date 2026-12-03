@@ -8,7 +8,7 @@ error[E0277]: `String` is not a checked class list
   |             a tw_fmt! placeholder must be a checked class list
   |
   = help: the trait `TwClasses` is not implemented for `String`
-  = note: use a string literal, tw!("…"), a #[derive(TwVariant)] enum, a TwString from tw_fmt!, an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere
+  = note: use a string literal, tw!("…"), a #[derive(TwVariant)] enum, a TwString from tw_fmt!, an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere; or implement TwClasses for your type
   = help: the following other types implement trait `TwClasses`:
             &T
             Option<T>
@@ -32,7 +32,7 @@ error[E0277]: `str` is not a checked class list
   |             a tw_fmt! placeholder must be a checked class list
   |
   = help: the trait `TwClasses` is not implemented for `str`
-  = note: use a string literal, tw!("…"), a #[derive(TwVariant)] enum, a TwString from tw_fmt!, an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere
+  = note: use a string literal, tw!("…"), a #[derive(TwVariant)] enum, a TwString from tw_fmt!, an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere; or implement TwClasses for your type
   = help: the following other types implement trait `TwClasses`:
             &T
             Option<T>

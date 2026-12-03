@@ -29,7 +29,9 @@ rsx! {
   `{CONST}` placeholders name other `Tw` (or `TwVariant`) consts and are joined at compile time:
   `tw!("{BASE} p-4")` is a `const` and conflicts with `BASE` are errors.
 - `#[derive(TwVariant)]` checks one literal per variant of a unit-only enum (`{CONST}` works there
-  too). `size.tw()` returns the variant's `Tw`. It replaces hand-written
+  too). `size.tw()` returns the variant's `Tw` (a `const fn`; the `TwClasses::tw` trait method gives the
+  same classes as a `TwString`; with `TwClasses` in scope, a `&&Size` receiver picks the trait
+  method). It replaces hand-written
   `match self { Small => "size-4", … }` methods.
 - `tw_fmt!("…")` checks its literal classes and expands to a `TwString`: an owned class list that
   derefs to `&str`, converts `.into()` a `String`, and is itself a placeholder, so helpers can return
@@ -40,6 +42,7 @@ rsx! {
   |---|---|
   | a `Tw` or `TwString` | `{BASE}`, `{item.bg_class()}` returning `Tw`, `{badge(full)}` |
   | a `TwVariant` enum | `{size}`, `{Size::Small}` |
+  | your type implementing `TwClasses` | `{button}` (see below) |
   | a string literal, checked as a class list | `{}` with `"w-full"` |
   | an `if`/`match` whose branches are those | `{}` with `if full { "w-full" } else { "w-auto" }` |
   | an `Option` of those, `None` adds nothing | `{}` with `full.then_some("w-full")`, `if full { "w-full" }` |
@@ -73,7 +76,8 @@ tw_fmt!("px-3 {size}")
   `cargo check` and rust-analyzer.
 - A `const` (a path ending in an `UPPER_CASE` name, like `{BASE}`, `{styles::CARD}`, or `W_FULL` in a
   branch) is checked by value, also in `cargo check`. Such a const must be a `Tw` or a `TwVariant`
-  value (an `Option<Tw>` const is a compile error; bind it to a lowercase name first:
+  value (an `Option<Tw>` const, or a const of your own `TwClasses` type, is a compile error; bind it
+  to a lowercase name first:
   `let maybe = MAYBE;`). For `{Self::CARD}` and `{T::CLS}` the value check runs in a full build only.
 - A `TwVariant` placeholder is checked against every variant its type can hold. The macro doesn't know
   the type, only the compiler does, so this check runs when the code is built (`cargo build`,
@@ -84,6 +88,33 @@ tw_fmt!("px-3 {size}")
   A `TwString` keeps its parts' conflict keys, so composing it is checked the same way. Release
   builds skip this. `unchecked(…)` takes no part in any check, and an argument used twice
   (`{0} … {0}`) is not a conflict with itself.
+
+**Classes from a struct's data.** Implement `TwClasses` for your type; its one method returns a
+`TwString`, which only the macros (and `unchecked(…)`) create, so the classes are checked like any
+other:
+
+```rust
+struct Button { size: Size, full: bool }
+
+impl TwClasses for Button {
+    fn tw(&self) -> TwString {
+        tw_fmt!("{BASE} {self.size} {}", self.full.then_some("w-full"))
+    }
+}
+
+tw_fmt!("{button} mt-2")                 // a placeholder, also `Option<Button>`, `&Button`
+rsx! { button { class: button.tw() } }
+fn wrap(inner: &impl TwClasses) -> TwString { tw_fmt!("{inner} mt-2") }
+```
+
+The classes inside `tw()` are checked at compile time as usual. Its conflicts with the surrounding
+`tw_fmt!` depend on the data, so they are a runtime check (debug builds), as for any `TwString`.
+
+- Don't use `{self}` inside your own `tw()`: it calls `tw()` again, forever (a stack overflow).
+- A const of your type is a placeholder only through a lowercase binding
+  (`let primary = PRIMARY;`, then `{primary}`).
+- Use it generically (`&impl TwClasses`); `dyn TwClasses` is not possible. For a list of mixed
+  types, collect their `TwString`s.
 
 rsx merges several `class:` attributes only when all of them are plain format literals, so put
 conditional parts into the one `tw_fmt!`: `tw_fmt!("{BASE} {}", if full { "w-full" })`.

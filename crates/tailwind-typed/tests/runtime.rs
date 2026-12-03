@@ -10,12 +10,14 @@ fn width(full: bool) -> Tw {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "`w-4` conflicts with a class in `{width(true)}` (`w-full`)")]
 fn literal_vs_runtime_value() {
     let _ = tw_fmt!("w-4 {width(true)}");
 }
 
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "contain classes that set the same properties")]
 fn two_runtime_values() {
     let a = width(true);
@@ -24,6 +26,7 @@ fn two_runtime_values() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "both contain `w-full`")]
 fn duplicate_across_parts() {
     let a = width(true);
@@ -31,6 +34,7 @@ fn duplicate_across_parts() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "`p-4` conflicts with a class in `{inner}`")]
 fn composed_tw_string_keeps_its_keys() {
     let inner: TwString = tw_fmt!("flex {}", width(true));
@@ -47,4 +51,22 @@ fn no_conflict_passes() {
     // the same argument twice repeats it on purpose
     let s = tw_fmt!("{0} p-2 {0}", width(false));
     assert_eq!(s, "w-4 p-2 w-4");
+}
+
+struct Card {
+    padded: bool,
+}
+
+impl tailwind_typed::TwClasses for Card {
+    fn tw(&self) -> TwString {
+        tw_fmt!("rounded {}", self.padded.then_some("p-2"))
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "`p-4` conflicts with a class in `{card}` (`rounded p-2`)")]
+fn struct_value_is_checked_at_runtime() {
+    let card = Card { padded: true };
+    let _ = tw_fmt!("p-4 {card}");
 }
