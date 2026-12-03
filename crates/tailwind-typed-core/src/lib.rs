@@ -5,6 +5,7 @@ mod check;
 mod datatype;
 pub mod format;
 mod manifest;
+pub mod project;
 #[cfg(feature = "syn")]
 pub mod tails;
 

@@ -40,9 +40,10 @@
 //! - hard-codes a hex color that a token already holds (`bg-[#caedd5]`).
 //!
 //! Everything it knows comes from `tw-manifest.json`, generated from the
-//! pinned Tailwind's design system by `cargo tw manifest`. The macro
-//! looks for that file in the compiling crate's directory and its parents,
-//! or at `$TAILWIND_TYPED_MANIFEST`.
+//! pinned Tailwind's design system by `cargo tw manifest`. The macro uses the
+//! manifest of the compiling crate's project: the nearest `tailwind-typed.json`
+//! (or `tw-manifest.json`) in the crate's directory or its parents decides
+//! which, unless `$TAILWIND_TYPED_MANIFEST` names one.
 
 use std::borrow::Cow;
 use std::fmt;

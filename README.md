@@ -192,11 +192,11 @@ disagreements.
    together, and `cargo tw check` fails when they differ):
 
    ```sh
-   cargo binstall cargo-tw@0.1.0          # prebuilt binary (Linux, macOS, Windows)
-   cargo install cargo-tw@0.1.0 --locked  # or built from source
+   cargo binstall cargo-tw@0.1.1          # prebuilt binary (Linux, macOS, Windows)
+   cargo install cargo-tw@0.1.1 --locked  # or built from source
    ```
 
-   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.1.0 cargo-tw`
+   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.1.1 cargo-tw`
    (`cargo binstall --git … cargo-tw` for the binary).
 
    It embeds the Node generator and installs `tailwindcss` and `@tailwindcss/oxide` of the version in
@@ -204,8 +204,9 @@ disagreements.
    cache is `$XDG_CACHE_HOME/tailwind-typed/` (`~/.cache/tailwind-typed/` by default,
    `%LOCALAPPDATA%` on Windows). In CI, keep that directory in the job cache, or run
    `cargo tw install` when building the image (it needs only `tailwind-typed.json`), so jobs don't
-   download Tailwind each time. Set `"tailwind_version"` to the Tailwind your build uses;
-   4.1.5 (the default) installs from a lockfile, other versions (tested: 4.1.18, 4.2.4, 4.3.5) from npm.
+   download Tailwind each time. Set `"tailwind_version"` to the Tailwind your build uses:
+   `cargo tw init` writes the version of the `tailwindcss` in your `node_modules` if there is one,
+   else 4.1.5. That one installs from a lockfile, other versions (tested: 4.1.18, 4.2.4, 4.3.5) from npm.
    Tailwind's design-system API is unstable, so a minor version outside 4.1 to 4.3 prints a warning,
    and a version without that API is an error; this repository's CI compares the checker with the
    newest Tailwind release every week.
@@ -227,12 +228,14 @@ disagreements.
    ```
 
    - `input`: the stylesheet with `@import "tailwindcss"`.
-   - `legacy`: compiled CSS that is loaded alongside Tailwind. Optional.
+   - `legacy`: compiled CSS that is loaded alongside Tailwind. Optional, but when a page loads
+     other CSS it is what makes `tw!` report the classes that CSS changes (see the checks above).
    - `allow_legacy_classes`: `true` lets `tw!` literals use legacy classes Tailwind doesn't know
      (`tw!("card p-4")`), so they're typo-checked too. They set nothing as far as conflicts go.
    - `manifest`: where to write the manifest (default `tw-manifest.json` next to the config).
    - `inline`: the file `cargo tw inline` writes.
-   - `lint`: `true` makes `cargo tw check` also run `cargo tw lint`.
+   - `lint`: `true` makes `cargo tw check` also run `cargo tw lint`. Turn it on when the last
+     plain `class:` string is gone: until then `lint` fails, and is a to-do list.
    - `extra_vars`: variables set outside CSS (inline styles). A trailing `*` matches a prefix.
    - `allow_collisions`: legacy collisions you have checked and accept, either as a list of classes
      (both checks) or per check: `{"overflow-hidden": "emission"}` (`"usage"`, `"emission"`, `"all"`).
@@ -246,9 +249,10 @@ disagreements.
    styles. The legacy CSS must exist first, so if it's a build output, run the check after the build
    (a missing legacy file doesn't make the macro report the manifest stale).
 4. Depend on `tailwind-typed`: `cargo add tailwind-typed@0.1` (with `--features dioxus` for
-   `class: tw!(…)` in rsx). The macro uses the nearest `tw-manifest.json` in the compiling crate's
-   directory or its parents, or `$TAILWIND_TYPED_MANIFEST` (relative to the crate). Cargo rebuilds
-   the crates that use `tw!` when the manifest changes.
+   `class: tw!(…)` in rsx). The macro checks a crate against the manifest of its project: the
+   nearest `tailwind-typed.json` (or `tw-manifest.json`) in the crate's directory or its parents
+   decides which, unless `$TAILWIND_TYPED_MANIFEST` names a manifest (relative to the crate). Cargo
+   rebuilds the crates that use `tw!` when the manifest changes.
 
 ## Several apps in one workspace
 
@@ -264,10 +268,26 @@ crates/apps/shop/     tailwind-typed.json  tw-manifest.json  tailwind.css  (@imp
 crates/apps/admin/    tailwind-typed.json  tw-manifest.json  tailwind.css
 ```
 
-The macro uses the nearest manifest, so `crates/ui` can only use what `shared.css` defines, and a
-class that exists only in the shop's theme is an error there and in `admin`, but fine in `shop`.
-`cargo tw` treats a directory with its own `tailwind-typed.json` as a separate project: run it in
-the root for the shared crates and in each app directory for that app (`cargo tw check` in each).
+The nearest `tailwind-typed.json` decides, so `crates/ui` can only use what `shared.css` defines,
+and a class that exists only in the shop's theme is an error there and in `admin`, but fine in
+`shop`. `cargo tw` treats a directory with its own `tailwind-typed.json` as a separate project: run
+it in the root for the shared crates and in each app directory for that app (`cargo tw check` in
+each).
+
+A crate that is compiled into one app only, but lives outside the app's directory, belongs to that
+app's project. Say so with a `tailwind-typed.json` that holds nothing but a link, in the crate or in
+a directory of such crates:
+
+```
+crates/pages/tailwind-typed.json     { "project": "../apps/shop" }
+crates/pages/cart/                   checked against the shop's manifest
+crates/pages/checkout/
+```
+
+`crates/pages/cart` can now use the shop's theme, and `cargo tw` run for the shop (in its directory,
+or anywhere under `crates/pages`) covers these crates too: links are looked for in the whole Cargo
+workspace. Cargo rebuilds a crate when its link changes, but can't see a new one: after adding a
+link, `cargo clean -p <crate>` or edit a source file.
 
 ## `cargo tw`
 
@@ -288,13 +308,14 @@ or a stray argument is an error (exit code 2) and nothing is written, so a typo 
 can't turn a check into a rewrite.
 
 The commands read `tailwind-typed.json` (the nearest one, or `--config`) and scan the `.rs` files under its
-directory, honoring `.gitignore`. The literals are found by lexing, so uses inside `rsx!` count, and
+directory and under the directories linked to it (see above), honoring `.gitignore`. The literals are found by lexing, so uses inside `rsx!` count, and
 string literals in `tw_fmt!` argument branches count as class literals.
 
 - **fmt** uses Tailwind's own order (`getClassOrder`), the order prettier-plugin-tailwindcss produces:
   `"p-2 flex hover:p-4 mt-1"` → `"mt-1 flex p-2 hover:p-4"`. In `tw_fmt!` each run of classes
   between placeholders is sorted, the placeholders stay where they are, and the literal's whitespace
-  and line breaks are kept. Literals with escape sequences (`\t`) are left as written.
+  and line breaks are kept. Literals with escape sequences (`\t`) are left as written. Arbitrary
+  properties come first in that order (`"[inset:unset] max-h-none"`), which can look odd.
 - **inline** writes the file named by `"inline"` in the config. Including it in the Tailwind input
   together with `@source not` for the `.rs` files makes Tailwind generate exactly the checked
   classes, and nothing for words in legacy class strings (no new emission hazards). The trade-off:
@@ -315,7 +336,8 @@ string literals in `tw_fmt!` argument branches count as class literals.
   branches different types, so a value with a branch that is not a string
   (`else { props.class.as_str() }`) is left alone too. So are the `class:` attributes of an element
   that has several, which rsx only merges as plain strings: combine them in one `tw_fmt!`.
-  Run `cargo tw fmt` afterwards to sort them.
+  Run `cargo tw fmt` afterwards to sort them. It doesn't edit `Cargo.toml`: it lists the crates
+  that now use `tw!` and don't depend on `tailwind-typed` yet.
 - **dead** is a candidate list, not a deletion list. Classes inside `tw!` literals don't count as
   uses (those are Tailwind's), except legacy classes allowed by `allow_legacy_classes`. Classes
   assembled at runtime (`format!`, derive macros that build class names from a prefix) are reported
@@ -354,6 +376,14 @@ opt-level = 3
 
 ## Limits
 
+- In Dioxus, `class: "flex p-2"` is part of the element's static template, and `class: tw!("flex p-2")`
+  is an expression. Two consequences:
+  - Hot reload: editing a plain class string under `dx serve` updates the page in place. Editing
+    a `tw!` literal is a code change: `dx` rebuilds and reloads the page, and the app's state is
+    lost. (Measured with dx 0.7.3; `--hot-patch` was not tested.)
+  - Runtime: Dioxus allocates the class string and compares it with the previous one each time the
+    element renders, like for any attribute that isn't a literal. Measured natively on an M-series Mac: 0.12 µs more
+    per element per render (0.6 ms for a list of 5,000), nothing written to the DOM.
 - Error spans cover the whole string literal, because stable Rust can't point inside one. The
   message repeats the literal and underlines the offending class.
 - Conflicts across `tw_fmt!` parts are compile errors for literal branches, `const`s and `TwVariant`

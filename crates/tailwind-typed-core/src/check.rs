@@ -160,9 +160,14 @@ pub fn check_classes(m: &Manifest, input: &str) -> Checked {
 
         for (name, (vs, ve)) in var_refs(c.utility) {
             if !var_defined(m, name, &local_vars) {
-                let hint = suggest(name, m.vars.keys().map(String::as_str))
-                    .map(|s| format!("; did you mean `{s}`?"))
-                    .unwrap_or_default();
+                // A near name is most likely a typo; otherwise the variable
+                // may be one that CSS never sets.
+                let hint = match suggest(name, m.vars.keys().map(String::as_str)) {
+                    Some(s) => format!("; did you mean `{s}`?"),
+                    None => "; if it is set outside CSS (a style attribute), list it in \"extra_vars\" \
+                             in tailwind-typed.json"
+                        .to_string(),
+                };
                 d(us + vs, us + ve, format!("undefined CSS variable `{name}`{hint}"));
                 ok = false;
             }
