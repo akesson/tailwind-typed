@@ -7,11 +7,11 @@ use std::process::{Command, Stdio};
 
 use crate::at;
 
-const SCRIPT: &str = include_str!("../../../generator/tw-manifest.mjs");
-const PACKAGE: &str = include_str!("../../../generator/package.json");
-const LOCK: &str = include_str!("../../../generator/package-lock.json");
+const SCRIPT: &str = include_str!("../generator/tw-manifest.mjs");
+const PACKAGE: &str = include_str!("../generator/package.json");
+const LOCK: &str = include_str!("../generator/package-lock.json");
 
-/// The Tailwind version the embedded lockfile pins (`generator/package.json`).
+/// The Tailwind version the embedded lockfile pins (`generator/package.json` in this crate).
 pub fn pinned_version() -> &'static str {
     static PINNED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     PINNED.get_or_init(|| {

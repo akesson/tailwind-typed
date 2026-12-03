@@ -5,8 +5,8 @@
 //! cargo tw manifest [--check] [--report]  generate / verify tw-manifest.json (needs Node)
 //! cargo tw fmt [--check]                  sort classes in `tw!`/`tw_fmt!`/`#[tw]` literals (needs Node)
 //! cargo tw inline [--check]               write @source inline(…) with every checked class
-//! cargo tw lint                           list rsx `class: "…"` strings nothing checks
-//! cargo tw migrate [--check]              wrap the `class: "…"` strings that pass the check in `tw!`
+//! cargo tw lint                           list rsx `class:` strings nothing checks
+//! cargo tw migrate [--check]              wrap the rsx `class:` strings that pass the check in `tw!`
 //! cargo tw dead                           legacy CSS classes no source mentions (needs Node)
 //! cargo tw check                          every `--check` above, plus `lint` if enabled: for CI
 //! ```
@@ -22,11 +22,132 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cargo tw <init [--input <css>] | manifest [--check] [--report] | fmt [--check] \
-                     | inline [--check] | lint | migrate [--check] | dead | check> [--config <path>]";
+const USAGE: &str = "\
+usage: cargo tw <command> [--config <tailwind-typed.json>]
+
+commands:
+  init [--input <css>]           write tailwind-typed.json and generate the manifest
+  manifest [--check] [--report]  generate / verify tw-manifest.json (needs Node)
+  fmt [--check]                  sort classes in `tw!`/`tw_fmt!`/`#[tw]` literals (needs Node)
+  inline [--check]               write @source inline(…) with every checked class
+  lint                           list rsx `class:` strings nothing checks
+  migrate [--check]              wrap the rsx `class:` strings that pass the check in `tw!`
+  dead                           legacy CSS classes no source mentions (needs Node)
+  check                          every `--check` above, plus `lint` if enabled: for CI
+
+options:
+  --config <path>  the config to use; by default the nearest tailwind-typed.json
+                   in the current directory or its parents
+  -h, --help       print this help
+  -V, --version    print the version";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq)]
+enum Cli {
+    Help,
+    Version,
+    Run(Args),
+}
+
+/// A command with its flags.
+#[derive(Debug, PartialEq, Default)]
+struct Args {
+    cmd: String,
+    config: Option<PathBuf>,
+    input: Option<PathBuf>,
+    check: bool,
+    report: bool,
+}
+
+/// The flags `cmd` takes besides `--config`; `None` for an unknown command.
+fn command_flags(cmd: &str) -> Option<&'static [&'static str]> {
+    Some(match cmd {
+        "init" => &["--input"],
+        "manifest" => &["--check", "--report"],
+        "fmt" | "inline" | "migrate" => &["--check"],
+        "lint" | "dead" | "check" => &[],
+        _ => return None,
+    })
+}
+
+/// Parses the arguments after the binary name (and after `tw`, which
+/// `cargo tw` passes). Strict: an unknown command or flag, a flag the command
+/// doesn't take, a missing value or a stray argument is an error naming it.
+fn parse_args(args: &[String]) -> Result<Cli, String> {
+    let args = match args.split_first() {
+        Some((first, rest)) if first == "tw" => rest,
+        _ => args,
+    };
+    // Help and version, wherever they are, even with other mistakes.
+    if args.first().is_some_and(|a| a == "help") || args.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(Cli::Help);
+    }
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        return Ok(Cli::Version);
+    }
+    let (mut cmd, mut config, mut input, mut check, mut report) = (None, None, None, false, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |name: &str, slot: &mut Option<PathBuf>| -> Result<(), String> {
+            if slot.is_some() {
+                return Err(format!("{name} given twice"));
+            }
+            match it.next() {
+                Some(v) if !v.starts_with('-') => {
+                    *slot = Some(PathBuf::from(v));
+                    Ok(())
+                }
+                _ => Err(format!("{name} needs a value")),
+            }
+        };
+        match a.as_str() {
+            "--config" => value("--config", &mut config)?,
+            "--input" | "--check" | "--report" if cmd.is_none() => {
+                return Err(format!("`{a}` before the command; it goes after it"))
+            }
+            flag @ ("--input" | "--check" | "--report") => {
+                let c: &str = cmd.as_deref().expect("the arm above takes `None`");
+                if !command_flags(c).expect("checked when set").contains(&flag) {
+                    return Err(format!("`cargo tw {c}` doesn't take `{flag}`"));
+                }
+                match flag {
+                    "--input" => value("--input", &mut input)?,
+                    "--check" => check = true,
+                    _ => report = true,
+                }
+            }
+            a if a.starts_with('-') => return Err(format!("unknown flag `{a}`")),
+            a if cmd.is_none() => {
+                if command_flags(a).is_none() {
+                    return Err(format!("unknown command `{a}`"));
+                }
+                cmd = Some(a.to_string());
+            }
+            a => return Err(format!("unexpected argument `{a}`")),
+        }
+    }
+    let cmd = cmd.ok_or("no command given")?;
+    Ok(Cli::Run(Args { cmd, config, input, check, report }))
+}
 
 fn main() -> ExitCode {
-    match run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = match parse_args(&args) {
+        Ok(Cli::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Cli::Version) => {
+            println!("cargo-tw {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Ok(Cli::Run(args)) => args,
+        Err(e) => {
+            eprintln!("error: {e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(args) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
@@ -36,41 +157,29 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<bool, String> {
-    // `cargo tw x` runs `cargo-tw tw x`.
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "tw") {
-        args.remove(0);
+fn run(args: Args) -> Result<bool, String> {
+    if args.cmd == "init" {
+        return init(args.config, args.input);
     }
-    let config = match args.iter().position(|a| a == "--config") {
-        Some(i) => {
-            let c = PathBuf::from(args.get(i + 1).ok_or(USAGE)?);
-            args.drain(i..i + 2);
-            Some(c)
-        }
-        None => None,
-    };
-    let (cmd, flags) = args.split_first().ok_or(USAGE)?;
-    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    if cmd == "init" {
-        return init(config, &flags);
-    }
-    let config = match config {
+    let config = match args.config {
         Some(c) => c,
         None => find_config()?,
     };
     let config = canonical(&config)?;
     let root = config.parent().expect("a file has a parent").to_path_buf();
-    let check = flags.contains(&"--check");
-    match cmd.as_str() {
-        "manifest" => generator::run(&config, &flags),
+    let check = args.check;
+    match args.cmd.as_str() {
+        "manifest" => {
+            let flags = [(args.check, "--check"), (args.report, "--report")];
+            generator::run(&config, &flags.iter().filter(|f| f.0).map(|f| f.1).collect::<Vec<_>>())
+        }
         "fmt" => fmt(&config, &root, check),
         "inline" => inline(&config, &root, check),
         "lint" => lint(&root),
         "migrate" => migrate(&config, &root, check),
         "dead" => dead(&config, &root),
         "check" => check_all(&config, &root),
-        _ => Err(USAGE.into()),
+        _ => unreachable!("parse_args accepts only known commands"),
     }
 }
 
@@ -401,8 +510,8 @@ fn dead(config: &Path, root: &Path) -> Result<bool, String> {
 
 // ---------------------------------------------------------------------------
 
-/// rsx `class: "…"` strings nothing checks, and `unchecked(…)` uses. Fails
-/// when there is a raw class string.
+/// rsx `class:` strings nothing checks (also in the branches of a conditional
+/// value), and `unchecked(…)` uses. Fails when there is a raw class string.
 fn lint(root: &Path) -> Result<bool, String> {
     let mut raw = 0;
     let mut unchecked = 0;
@@ -418,7 +527,7 @@ fn lint(root: &Path) -> Result<bool, String> {
                 continue;
             }
         };
-        for r in &found {
+        for r in found.iter().flatten() {
             println!(
                 "{}:{}: unchecked class string {}",
                 rel(root, &path),
@@ -429,7 +538,7 @@ fn lint(root: &Path) -> Result<bool, String> {
         for at in &calls {
             println!("{}:{}: note: unchecked(…)", rel(root, &path), line_of(&src, *at));
         }
-        raw += found.len();
+        raw += found.iter().map(Vec::len).sum::<usize>();
         unchecked += calls.len();
     }
     if raw > 0 {
@@ -442,11 +551,48 @@ fn lint(root: &Path) -> Result<bool, String> {
     Ok(raw == 0)
 }
 
-/// Rewrites rsx `class: "…"` strings that pass the check to `class: tw!("…")`,
-/// importing `tw` where the file doesn't. Strings with `{…}` (rsx formatting)
-/// or that fail the check are listed and left alone.
+/// Whether one `class:` attribute's string literals (`attr`, ranges into
+/// `src`) can be wrapped in `tw!`: all of them or none, since wrapping only
+/// some branches of `if a { "x" } else { "y" }` gives them different types.
+/// `Err` has the reason each one is left as is. `error` is the check's first
+/// message for a class list.
+fn wrappable(
+    src: &str,
+    attr: &[std::ops::Range<usize>],
+    error: impl Fn(&str) -> Option<String>,
+) -> Result<(), Vec<String>> {
+    let reasons: Vec<Option<String>> = attr
+        .iter()
+        .map(|r| {
+            let token = &src[r.clone()];
+            match literals::value(token) {
+                None => Some(format!("{token} is not a plain string")),
+                Some(v) if v.contains('{') => Some(format!("{token} is formatted; use tw_fmt! with checked parts")),
+                Some(v) => error(&v).map(|e| format!("{token}: {e}")),
+            }
+        })
+        .collect();
+    if reasons.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    Err(attr
+        .iter()
+        .zip(reasons)
+        .map(|(r, why)| {
+            why.unwrap_or_else(|| {
+                format!("{}: another string of this class attribute can't be wrapped", &src[r.clone()])
+            })
+        })
+        .collect())
+}
+
+/// Rewrites rsx `class: "…"` strings that pass the check to `class: tw!("…")`
+/// (in every branch of a conditional value), importing `tw` where the file
+/// doesn't. Strings with `{…}` (rsx formatting) or that fail the check are
+/// listed and left alone, with the other strings of their attribute.
 fn migrate(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
     let manifest = load_manifest(config, root)?.ok_or("no manifest yet; run `cargo tw manifest` first")?;
+    let error = |v: &str| tailwind_typed_core::check(&manifest, v).first().map(|d| d.message.clone());
     let (mut wrapped, mut left) = (0, 0);
     for path in sources(root, &["rs"]) {
         let Ok(src) = std::fs::read_to_string(&path) else { continue };
@@ -455,28 +601,22 @@ fn migrate(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
         }
         let Ok((found, _)) = literals::raw_classes(&src) else { continue };
         let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-        for r in &found {
-            let token = &src[r.start..r.end];
-            let line = line_of(&src, r.start);
-            let Some(value) = literals::value(token) else { continue };
-            if value.contains('{') {
-                println!(
-                    "{}:{line}: left as is: {token} is formatted; use tw_fmt! with checked parts",
-                    rel(root, &path)
-                );
-                left += 1;
-                continue;
-            }
-            match tailwind_typed_core::check(&manifest, &value).first() {
-                None => {
-                    if check {
-                        println!("{}:{line}: can be wrapped in tw!: {token}", rel(root, &path));
+        for attr in &found {
+            match wrappable(&src, attr, error) {
+                Ok(()) => {
+                    for r in attr {
+                        let token = &src[r.clone()];
+                        if check {
+                            println!("{}:{}: can be wrapped in tw!: {token}", rel(root, &path), line_of(&src, r.start));
+                        }
+                        edits.push((r.clone(), format!("tw!({token})")));
                     }
-                    edits.push((r.start..r.end, format!("tw!({token})")))
                 }
-                Some(d) => {
-                    println!("{}:{line}: left as is: {token}: {}", rel(root, &path), d.message);
-                    left += 1;
+                Err(reasons) => {
+                    for (r, why) in attr.iter().zip(reasons) {
+                        println!("{}:{}: left as is: {why}", rel(root, &path), line_of(&src, r.start));
+                        left += 1;
+                    }
                 }
             }
         }
@@ -545,7 +685,7 @@ fn tw_import_at(src: &str) -> Option<(usize, &'static str)> {
 
 /// Writes `tailwind-typed.json` in the current directory (or `--config`) and
 /// generates the manifest.
-fn init(config: Option<PathBuf>, flags: &[&str]) -> Result<bool, String> {
+fn init(config: Option<PathBuf>, input: Option<PathBuf>) -> Result<bool, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let config = config.unwrap_or_else(|| cwd.join("tailwind-typed.json"));
     if config.exists() {
@@ -553,8 +693,8 @@ fn init(config: Option<PathBuf>, flags: &[&str]) -> Result<bool, String> {
     }
     let dir = config.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(&cwd).to_path_buf();
     let dir = canonical(&dir)?;
-    let input = match flags.iter().position(|f| *f == "--input") {
-        Some(i) => PathBuf::from(flags.get(i + 1).ok_or(USAGE)?),
+    let input = match input {
+        Some(input) => input,
         None => {
             // The stylesheet that imports Tailwind.
             let found: Vec<PathBuf> = sources(&dir, &["css"])
@@ -619,7 +759,88 @@ fn check_all(config: &Path, root: &Path) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{runs, tw_import_at};
+    use super::{parse_args, runs, tw_import_at, wrappable, Args, Cli};
+    use std::path::PathBuf;
+
+    fn parse(line: &str) -> Result<Cli, String> {
+        parse_args(&line.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn parses_commands_and_their_flags() {
+        let run = |cmd: &str| Args { cmd: cmd.into(), ..Args::default() };
+        assert_eq!(parse("tw fmt"), Ok(Cli::Run(run("fmt"))));
+        assert_eq!(parse("fmt --check"), Ok(Cli::Run(Args { check: true, ..run("fmt") })));
+        assert_eq!(
+            parse("tw --config a/tw.json manifest --report --check"),
+            Ok(Cli::Run(Args {
+                config: Some(PathBuf::from("a/tw.json")),
+                check: true,
+                report: true,
+                ..run("manifest")
+            }))
+        );
+        assert_eq!(
+            parse("init --input app.css --config x.json"),
+            Ok(Cli::Run(Args {
+                input: Some(PathBuf::from("app.css")),
+                config: Some(PathBuf::from("x.json")),
+                ..run("init")
+            }))
+        );
+        assert_eq!(parse("lint"), Ok(Cli::Run(run("lint"))));
+    }
+
+    #[test]
+    fn rejects_what_a_command_does_not_take() {
+        let err = |line: &str| parse(line).unwrap_err();
+        assert_eq!(err("tw fmt --chekc"), "unknown flag `--chekc`");
+        assert_eq!(err("lint --check"), "`cargo tw lint` doesn't take `--check`");
+        assert_eq!(err("fmt --report"), "`cargo tw fmt` doesn't take `--report`");
+        assert_eq!(err("manifest --input x.css"), "`cargo tw manifest` doesn't take `--input`");
+        assert_eq!(err("fmt src/main.rs"), "unexpected argument `src/main.rs`");
+        assert_eq!(err("frmt"), "unknown command `frmt`");
+        assert_eq!(err("fmt --config"), "--config needs a value");
+        assert_eq!(err("fmt --config --check"), "--config needs a value");
+        assert_eq!(err("init --input"), "--input needs a value");
+        assert_eq!(err("fmt --config a --config b"), "--config given twice");
+        assert_eq!(err("--check fmt"), "`--check` before the command; it goes after it");
+        assert_eq!(err("tw"), "no command given");
+        assert_eq!(err(""), "no command given");
+        assert_eq!(err("--config a.json"), "no command given");
+    }
+
+    #[test]
+    fn help_and_version_need_no_command() {
+        for line in ["--help", "-h", "help", "tw help", "fmt --help", "fmt --chekc -h", "tw --config x -h"] {
+            assert_eq!(parse(line), Ok(Cli::Help), "{line}");
+        }
+        for line in ["--version", "-V", "tw -V"] {
+            assert_eq!(parse(line), Ok(Cli::Version), "{line}");
+        }
+    }
+
+    #[test]
+    fn wraps_an_attribute_all_or_nothing() {
+        let src = r#"if a { "flex" } else { "legacy-card" } "" "p-2 {x}""#;
+        let at = |s: &str| {
+            let i = src.find(s).unwrap();
+            i..i + s.len()
+        };
+        let error = |v: &str| v.contains("legacy").then(|| "unknown class".to_string());
+        assert_eq!(wrappable(src, &[at(r#""flex""#), at(r#""""#)], error), Ok(()));
+        assert_eq!(
+            wrappable(src, &[at(r#""flex""#), at(r#""legacy-card""#)], error),
+            Err(vec![
+                r#""flex": another string of this class attribute can't be wrapped"#.to_string(),
+                r#""legacy-card": unknown class"#.to_string(),
+            ])
+        );
+        assert_eq!(
+            wrappable(src, &[at(r#""p-2 {x}""#)], error),
+            Err(vec![r#""p-2 {x}" is formatted; use tw_fmt! with checked parts"#.to_string()])
+        );
+    }
 
     #[test]
     fn finds_tw_imports() {

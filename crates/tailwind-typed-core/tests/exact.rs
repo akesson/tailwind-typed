@@ -8,7 +8,7 @@
 //! tests/fixture/corpus.txt (the class strings of a real Dioxus app with custom properties, colors and
 //! component class names anonymized or removed, plus
 //! every functional root × a spread of value shapes). Regenerate with:
-//!   node generator/tw-manifest.mjs crates/tailwind-typed-core/tests/fixture/tailwind-typed.json \
+//!   node crates/cargo-tw/generator/tw-manifest.mjs crates/tailwind-typed-core/tests/fixture/tailwind-typed.json \
 //!     --resolve < <(cat crates/tailwind-typed-core/tests/fixture/{corpus,variants}.txt) > crates/tailwind-typed-core/tests/fixture/exact.json
 
 use std::collections::BTreeMap;

@@ -1,6 +1,6 @@
 //! Tailwind v4 classes checked at compile time against *your* Tailwind setup.
 //!
-//! ```ignore
+//! ```
 //! use tailwind_typed::{tw, tw_fmt, Tw, TwVariant};
 //!
 //! const BADGE: Tw = tw!("inline-flex items-center gap-(--space-100)");
@@ -11,7 +11,9 @@
 //!     #[tw("size-6")] Large,
 //! }
 //!
-//! rsx! { span { class: tw_fmt!("{BADGE} px-2 {size}") } }
+//! let size = Size::Large;
+//! let class = tw_fmt!("{BADGE} px-2 {size}"); // rsx! { span { class: class } }
+//! assert_eq!(class, "inline-flex items-center gap-(--space-100) px-2 size-6");
 //! ```
 //!
 //! - `tw!("…")` checks a literal and expands to a [`Tw`] constant;
@@ -45,6 +47,8 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use __private::Key;
+
 pub use tailwind_typed_macros::{tw, tw_fmt, TwVariant};
 
 /// A class list checked by `tw!` or `#[derive(TwVariant)]`. Only the macros
@@ -52,12 +56,12 @@ pub use tailwind_typed_macros::{tw, tw_fmt, TwVariant};
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tw {
     classes: &'static str,
-    keys: &'static [u64],
+    keys: &'static [Key],
 }
 
 impl Tw {
     #[doc(hidden)]
-    pub const fn __new(classes: &'static str, keys: &'static [u64]) -> Self {
+    pub const fn __new(classes: &'static str, keys: &'static [Key]) -> Self {
         Tw { classes, keys }
     }
 
@@ -72,7 +76,7 @@ impl Tw {
     }
 
     #[doc(hidden)]
-    pub const fn __tw_keys(&self) -> &'static [u64] {
+    pub const fn __tw_keys(&self) -> &'static [Key] {
         self.keys
     }
 }
@@ -114,13 +118,14 @@ impl PartialEq<&str> for Tw {
 }
 
 /// A class list assembled by `tw_fmt!`: an owned string whose parts were all
-/// checked (or explicitly [`unchecked`]). It is itself a `tw_fmt!` placeholder,
+/// checked (or explicitly [`unchecked`]), separated by single spaces as in a
+/// [`Tw`] (empty parts add nothing). It is itself a `tw_fmt!` placeholder,
 /// so helpers can return one and callers can compose it further.
 #[derive(Clone, Default)]
 pub struct TwString {
     classes: Cow<'static, str>,
     /// Conflict keys of every part (for the debug-build runtime check when composed).
-    keys: Cow<'static, [u64]>,
+    keys: Cow<'static, [Key]>,
 }
 
 impl TwString {
@@ -200,13 +205,39 @@ impl PartialEq<String> for TwString {
     }
 }
 
+impl PartialEq<String> for Tw {
+    fn eq(&self, other: &String) -> bool {
+        self.classes == other
+    }
+}
+
+/// `"flex" == tw!("flex")`, the reverse of `Tw == &str` (and the same for
+/// `str`, `String` and `TwString`).
+macro_rules! reverse_eq {
+    ($($lhs:ty => $rhs:ty),* $(,)?) => {$(
+        impl PartialEq<$rhs> for $lhs {
+            fn eq(&self, other: &$rhs) -> bool {
+                other == self
+            }
+        }
+    )*};
+}
+
+reverse_eq!(
+    str => Tw, &str => Tw, String => Tw,
+    str => TwString, &str => TwString, String => TwString,
+);
+
 /// A checked class list: what a `tw_fmt!` placeholder accepts.
 ///
 /// Implement it for your own types to compute classes from their data. The
 /// classes stay checked, because only the macros (and [`unchecked`]) create a
 /// [`TwString`]:
 ///
-/// ```ignore
+/// ```
+/// # use tailwind_typed::{tw_fmt, TwClasses, TwString, TwVariant};
+/// # #[derive(TwVariant)]
+/// # enum Size { #[tw("size-4")] Small }
 /// struct Button { size: Size, full: bool }
 ///
 /// impl TwClasses for Button {
@@ -215,8 +246,9 @@ impl PartialEq<String> for TwString {
 ///     }
 /// }
 ///
-/// tw_fmt!("{button} mt-2")            // a placeholder
-/// rsx! { button { class: button.tw() } }
+/// let button = Button { size: Size::Small, full: true };
+/// assert_eq!(tw_fmt!("{button} mt-2"), "inline-flex size-4 w-full mt-2"); // a placeholder
+/// assert_eq!(button.tw(), "inline-flex size-4 w-full"); // rsx! { button { class: button.tw() } }
 /// ```
 ///
 /// Conflicts between such a value and the rest of a `tw_fmt!` depend on its
@@ -237,7 +269,7 @@ pub trait TwClasses {
     /// Conflict keys of every value this type can hold, if the type alone
     /// determines them (`TwVariant` enums). Checked when `tw_fmt!` is built.
     #[doc(hidden)]
-    const __TW_ALTS: Option<&'static [&'static [u64]]> = None;
+    const __TW_ALTS: Option<&'static [&'static [Key]]> = None;
 
     /// The classes.
     fn tw(&self) -> TwString;
@@ -246,7 +278,7 @@ pub trait TwClasses {
     /// them. Only this crate can override it (`Seal` can't be named outside),
     /// so what `tw_fmt!` reads is always what `tw()` returns.
     #[doc(hidden)]
-    fn __tw_part(&self, _: sealed::Seal) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+    fn __tw_part(&self, _: sealed::Seal) -> (Cow<'_, str>, Cow<'_, [Key]>) {
         let TwString { classes, keys } = self.tw();
         (classes, keys)
     }
@@ -268,28 +300,28 @@ impl TwClasses for TwString {
     fn tw(&self) -> TwString {
         self.clone()
     }
-    fn __tw_part(&self, _: Seal) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+    fn __tw_part(&self, _: Seal) -> (Cow<'_, str>, Cow<'_, [Key]>) {
         (Cow::Borrowed(&self.classes), Cow::Borrowed(&self.keys))
     }
 }
 
 impl<T: TwClasses + ?Sized> TwClasses for &T {
-    const __TW_ALTS: Option<&'static [&'static [u64]]> = T::__TW_ALTS;
+    const __TW_ALTS: Option<&'static [&'static [Key]]> = T::__TW_ALTS;
     fn tw(&self) -> TwString {
         (**self).tw()
     }
-    fn __tw_part(&self, seal: Seal) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+    fn __tw_part(&self, seal: Seal) -> (Cow<'_, str>, Cow<'_, [Key]>) {
         (**self).__tw_part(seal)
     }
 }
 
 /// `None` contributes no classes: `tw_fmt!("{BASE} {}", full.then_some(W_FULL))`.
 impl<T: TwClasses> TwClasses for Option<T> {
-    const __TW_ALTS: Option<&'static [&'static [u64]]> = T::__TW_ALTS;
+    const __TW_ALTS: Option<&'static [&'static [Key]]> = T::__TW_ALTS;
     fn tw(&self) -> TwString {
         self.as_ref().map_or_else(TwString::default, T::tw)
     }
-    fn __tw_part(&self, seal: Seal) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+    fn __tw_part(&self, seal: Seal) -> (Cow<'_, str>, Cow<'_, [Key]>) {
         self.as_ref().map_or((Cow::Borrowed(""), Cow::Borrowed(&[])), |t| t.__tw_part(seal))
     }
 }
@@ -309,7 +341,7 @@ impl TwClasses for Unchecked<'_> {
     fn tw(&self) -> TwString {
         TwString { classes: Cow::Owned(self.0.to_owned()), keys: Cow::Borrowed(&[]) }
     }
-    fn __tw_part(&self, _: Seal) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+    fn __tw_part(&self, _: Seal) -> (Cow<'_, str>, Cow<'_, [Key]>) {
         (Cow::Borrowed(self.0), Cow::Borrowed(&[]))
     }
 }
@@ -335,46 +367,60 @@ pub mod __private {
     use crate::TwString;
     pub use std::borrow::Cow;
 
+    /// One class's identity for conflict checks: (conflict key, class id).
+    /// The conflict key hashes the variant context, `!` and the properties the
+    /// class sets; the class id hashes the class itself.
+    pub type Key = (u64, u64);
+
     /// A `tw_fmt!` part's classes and conflict keys.
-    pub fn part<T: TwClasses + ?Sized>(t: &T) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+    pub fn part<T: TwClasses + ?Sized>(t: &T) -> (Cow<'_, str>, Cow<'_, [Key]>) {
         t.__tw_part(crate::Seal)
     }
 
     /// Ends a `tw_fmt!` in release builds: joins `pieces` (literal text and
-    /// parts, in order).
+    /// parts, in order) as `tw!` does: classes separated by single spaces.
     pub fn concat(pieces: &[&str]) -> TwString {
-        TwString { classes: Cow::Owned(pieces.concat()), keys: Cow::Borrowed(&[]) }
+        TwString { classes: Cow::Owned(join_classes(pieces)), keys: Cow::Borrowed(&[]) }
     }
 
-    /// Ends a `tw_fmt!` in debug builds: joins `pieces`, checks the parts
-    /// against the literal classes and each other by their runtime values
-    /// (parts the compiler couldn't see, like a `let` or a method call), and
-    /// keeps the keys so a composed `TwString` is checked too.
+    /// The classes in `pieces`, in order, separated by single spaces.
+    fn join_classes(pieces: &[&str]) -> String {
+        let mut out = String::with_capacity(pieces.iter().map(|p| p.len() + 1).sum());
+        for class in pieces.iter().flat_map(|p| p.split_whitespace()) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(class);
+        }
+        out
+    }
+
+    /// Ends a `tw_fmt!` in debug builds: joins `pieces` like [`concat`], checks
+    /// the parts against the literal classes and each other by their runtime
+    /// values (parts the compiler couldn't see, like a `let` or a method call),
+    /// and keeps the keys so a composed `TwString` is checked too.
     /// `literal`: (class, key, reason); `parts`: (label, classes, keys, source),
     /// where placeholders with the same source (`{0} … {0}`) repeat it on purpose.
     #[track_caller]
-    pub fn finish(pieces: &[&str], literal: &[(&str, u64, &str)], parts: &[(&str, &str, &[u64], usize)]) -> TwString {
+    pub fn finish(pieces: &[&str], literal: &[(&str, Key, &str)], parts: &[(&str, &str, &[Key], usize)]) -> TwString {
         for (i, &(label, value, keys, src)) in parts.iter().enumerate() {
-            if let Some(&(class, _, reason)) = literal.iter().find(|l| keys.contains(&l.1)) {
+            if let Some(&(class, _, reason)) = literal.iter().find(|l| any_conflict(keys, l.1)) {
                 panic!("tw_fmt!: `{class}` conflicts with a class in `{{{label}}}` (`{value}`): {reason}");
             }
             for &(other, other_value, other_keys, other_src) in &parts[i + 1..] {
-                if src != other_src && keys.iter().any(|k| other_keys.contains(k)) {
-                    match value.split_whitespace().find(|c| other_value.split_whitespace().any(|o| o == *c)) {
-                        Some(class) => panic!("tw_fmt!: `{{{label}}}` and `{{{other}}}` both contain `{class}`"),
-                        None => panic!(
-                            "tw_fmt!: `{{{label}}}` (`{value}`) and `{{{other}}}` (`{other_value}`) contain classes \
-                             that set the same properties; which one wins depends on stylesheet order"
-                        ),
-                    }
+                if src != other_src && keys.iter().any(|&k| any_conflict(other_keys, k)) {
+                    panic!(
+                        "tw_fmt!: `{{{label}}}` (`{value}`) and `{{{other}}}` (`{other_value}`) contain classes \
+                         that set the same properties; which one wins depends on stylesheet order"
+                    );
                 }
             }
         }
-        let mut keys: Vec<u64> = literal.iter().map(|l| l.1).collect();
+        let mut keys: Vec<Key> = literal.iter().map(|l| l.1).collect();
         for (_, _, k, _) in parts {
             keys.extend_from_slice(k);
         }
-        TwString { classes: Cow::Owned(pieces.concat()), keys: Cow::Owned(keys) }
+        TwString { classes: Cow::Owned(join_classes(pieces)), keys: Cow::Owned(keys) }
     }
 
     /// Length of `parts` joined by single spaces, empty parts skipped.
@@ -424,7 +470,7 @@ pub mod __private {
         }
     }
 
-    pub const fn keys_len(sets: &[&[u64]]) -> usize {
+    pub const fn keys_len(sets: &[&[Key]]) -> usize {
         let (mut len, mut i) = (0, 0);
         while i < sets.len() {
             len += sets[i].len();
@@ -433,8 +479,8 @@ pub mod __private {
         len
     }
 
-    pub const fn join_keys<const N: usize>(sets: &[&[u64]]) -> [u64; N] {
-        let mut out = [0u64; N];
+    pub const fn join_keys<const N: usize>(sets: &[&[Key]]) -> [Key; N] {
+        let mut out = [(0, 0); N];
         let (mut at, mut i) = (0, 0);
         while i < sets.len() {
             let mut j = 0;
@@ -462,17 +508,25 @@ pub mod __private {
     pub const fn const_part<T: TwConst>(_: &T) {}
 
     /// A type's alternatives, `&[]` when the type doesn't determine them.
-    pub const fn alts(a: Option<&'static [&'static [u64]]>) -> &'static [&'static [u64]] {
+    pub const fn alts(a: Option<&'static [&'static [Key]]>) -> &'static [&'static [Key]] {
         match a {
             Some(a) => a,
             None => &[],
         }
     }
 
-    const fn contains(keys: &[u64], key: u64) -> bool {
+    /// Two classes conflict when they set the same properties in the same
+    /// variant context (equal conflict keys) and are different classes: the
+    /// same class in two parts (`flex` and `flex`) is no conflict.
+    const fn conflicts(a: Key, b: Key) -> bool {
+        a.0 == b.0 && a.1 != b.1
+    }
+
+    /// Does one of `keys` conflict with `key`?
+    const fn any_conflict(keys: &[Key], key: Key) -> bool {
         let mut i = 0;
         while i < keys.len() {
-            if keys[i] == key {
+            if conflicts(keys[i], key) {
                 return true;
             }
             i += 1;
@@ -480,13 +534,13 @@ pub mod __private {
         false
     }
 
-    /// Index of the first of `keys` that some alternative contains.
-    pub const fn first_hit(alts: &[&[u64]], keys: &[u64]) -> Option<usize> {
+    /// Index of the first of `keys` that conflicts with a class of some alternative.
+    pub const fn first_hit(alts: &[&[Key]], keys: &[Key]) -> Option<usize> {
         let mut k = 0;
         while k < keys.len() {
             let mut a = 0;
             while a < alts.len() {
-                if contains(alts[a], keys[k]) {
+                if any_conflict(alts[a], keys[k]) {
                     return Some(k);
                 }
                 a += 1;
@@ -497,7 +551,7 @@ pub mod __private {
     }
 
     /// Can a value of one part conflict with a value of the other?
-    pub const fn intersect(a: &[&[u64]], b: &[&[u64]]) -> bool {
+    pub const fn intersect(a: &[&[Key]], b: &[&[Key]]) -> bool {
         let mut i = 0;
         while i < a.len() {
             if first_hit(b, a[i]).is_some() {

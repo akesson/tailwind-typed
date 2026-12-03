@@ -1,0 +1,11 @@
+error: tw! takes one string literal: tw!("flex gap-2")
+ --> tests/ui/fail_tw_args.rs:5:25
+  |
+5 |     let _ = tw!("flex", "p-2");
+  |                         ^^^^^
+
+error: tw! takes one string literal: tw!("flex gap-2")
+ --> tests/ui/fail_tw_args.rs:6:24
+  |
+6 |     let _ = tw!("flex",,);
+  |                        ^

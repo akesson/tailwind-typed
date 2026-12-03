@@ -68,15 +68,15 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: generator/package-lock.json
+          cache-dependency-path: crates/cargo-tw/generator/package-lock.json
       - run: npm ci
-        working-directory: generator
+        working-directory: crates/cargo-tw/generator
       - name: Fixture manifest is up to date
-        run: node generator/tw-manifest.mjs crates/tailwind-typed-core/tests/fixture/tailwind-typed.json --check
+        run: node crates/cargo-tw/generator/tw-manifest.mjs crates/tailwind-typed-core/tests/fixture/tailwind-typed.json --check
       - name: exact.json matches real Tailwind
         run: |
           F=crates/tailwind-typed-core/tests/fixture
-          cat $F/corpus.txt $F/variants.txt | node generator/tw-manifest.mjs $F/tailwind-typed.json --resolve > /tmp/exact.json
+          cat $F/corpus.txt $F/variants.txt | node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.json --resolve > /tmp/exact.json
           diff -q $F/exact.json /tmp/exact.json
 
   # The checker against other Tailwind versions a project can pin (`tailwind_version`):
@@ -95,15 +95,15 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Install Tailwind ${{ matrix.tailwind }}
-        working-directory: generator
+        working-directory: crates/cargo-tw/generator
         run: npm install --no-save --no-audit --no-fund "tailwindcss@${{ matrix.tailwind }}" "@tailwindcss/oxide@${{ matrix.tailwind }}" postcss postcss-selector-parser
       - name: Generate manifest and real answers
         run: |
           F=crates/tailwind-typed-core/tests/fixture
           sed 's/"tailwind_version": "[^"]*"/"tailwind_version": "${{ matrix.tailwind }}"/; 1s|{|{ "manifest": "/tmp/tw-manifest.json",|' \
             $F/tailwind-typed.json > $F/tailwind-typed.ci.json
-          node generator/tw-manifest.mjs $F/tailwind-typed.ci.json
-          cat $F/corpus.txt $F/variants.txt | node generator/tw-manifest.mjs $F/tailwind-typed.ci.json --resolve > /tmp/exact.json
+          node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.ci.json
+          cat $F/corpus.txt $F/variants.txt | node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.ci.json --resolve > /tmp/exact.json
       - run: cargo test -p tailwind-typed-core --test exact
         env:
           TW_EXACT_MANIFEST: /tmp/tw-manifest.json

@@ -1,0 +1,17 @@
+error[E0080]: evaluation panicked: `p-2` conflicts with a class in `{Item::CLS}`: both set `padding`; which one wins depends on stylesheet order
+  --> tests/ui/fail_fmt_conflict_generic.rs:15:13
+   |
+15 |     tw_fmt!("{Item::CLS} p-2 flex")
+   |             ^^^^^^^^^^^^^^^^^^^^^^ evaluation of `generic::<Card>::{constant#0}` failed here
+
+note: erroneous constant encountered
+  --> tests/ui/fail_fmt_conflict_generic.rs:15:13
+   |
+15 |     tw_fmt!("{Item::CLS} p-2 flex")
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+
+note: the above error was encountered while instantiating `fn generic::<Card>`
+  --> tests/ui/fail_fmt_conflict_generic.rs:19:13
+   |
+19 |     let _ = generic::<Card>();
+   |             ^^^^^^^^^^^^^^^^^

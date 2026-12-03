@@ -42,8 +42,8 @@ fn main() {
     assert_eq!(button.tw(), "inline-flex items-center size-6 w-full");
     assert_eq!(tw_fmt!("{button} mt-2"), "inline-flex items-center size-6 w-full mt-2");
     let none: Option<Button> = None;
-    assert_eq!(tw_fmt!("{none} mt-2"), " mt-2");
-    assert_eq!(wrap(&Button { size: Size::Small, full: false }), "inline-flex items-center size-4  mt-2");
+    assert_eq!(tw_fmt!("{none} mt-2"), "mt-2");
+    assert_eq!(wrap(&Button { size: Size::Small, full: false }), "inline-flex items-center size-4 mt-2");
     // the enum's own `tw()` still returns its `Tw`
     let t: Tw = Size::Small.tw();
     assert_eq!(t, "size-4");
