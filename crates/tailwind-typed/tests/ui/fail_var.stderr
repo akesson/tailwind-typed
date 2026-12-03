@@ -1,0 +1,15 @@
+error: undefined CSS variable `--spcae-100`; did you mean `--space-100`?
+         |  p-(--spcae-100) bg-(--space-200)
+         |     ^^^^^^^^^^^
+ --> tests/ui/fail_var.rs:4:17
+  |
+4 |     let _ = tw!("p-(--spcae-100) bg-(--space-200)");
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `bg-(--space-200)` sets `background-color` but `--space-200` is `0.5rem`, which `bg-` would use for `background-position`; if that's what you mean, write `bg-(position:--space-200)`
+         |  p-(--spcae-100) bg-(--space-200)
+         |                  ^^^^^^^^^^^^^^^^
+ --> tests/ui/fail_var.rs:4:17
+  |
+4 |     let _ = tw!("p-(--spcae-100) bg-(--space-200)");
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

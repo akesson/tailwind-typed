@@ -1,0 +1,13 @@
+[package]
+name = "tailwind-typed"
+description = "Tailwind v4 classes verified at build time against your Tailwind setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tailwind-typed-macros.workspace = true
+
+[dev-dependencies]
+trybuild = "1"

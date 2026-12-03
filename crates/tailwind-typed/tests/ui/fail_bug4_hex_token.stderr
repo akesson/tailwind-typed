@@ -1,0 +1,7 @@
+error: `#caedd5` is the value of `--success-200`; write `bg-(--success-200)` so it follows the token
+         |  rounded bg-[#caedd5]
+         |          ^^^^^^^^^^^^
+ --> tests/ui/fail_bug4_hex_token.rs:4:17
+  |
+4 |     let _ = tw!("rounded bg-[#caedd5]");
+  |                 ^^^^^^^^^^^^^^^^^^^^^^

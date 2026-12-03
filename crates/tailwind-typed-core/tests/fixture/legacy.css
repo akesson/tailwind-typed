@@ -1,0 +1,22 @@
+/* Shapes reproducing bugs found in a real legacy bundle. */
+:root {
+  --space-100: 0.25rem;
+  --space-200: 0.5rem;
+  --success-200: #caedd5;
+  --font-weight-medium: 500;
+  --letter-spacing-1: 0.0125rem;
+  --text-brand: var(--success-200);
+}
+.font-normal, .font-medium, .font-semibold { letter-spacing: var(--letter-spacing-1); }
+.font-medium { font-weight: var(--font-weight-medium) !important; }
+.whitespace-normal { --whitespace: normal; }
+.inlinetext.whitespace-normal { white-space: normal; }
+.h-1 { height: calc(0.64 * var(--size)); }
+.p-2 { padding: calc(2 * var(--space-100)); }
+.flex { display: flex; }
+.progress { --size: 3rem; }
+.flexcontainer.justify-center { justify-content: center; }
+.flexself.justify-start { justify-self: start; }
+.card:not(.bg-transparent) { border: 2px solid; }
+.whitespace-nowrap { --whitespace: nowrap; }
+.whitespace-pre { --whitespace: pre; }

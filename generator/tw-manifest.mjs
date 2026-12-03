@@ -1,0 +1,481 @@
+#!/usr/bin/env node
+// Generates tw-manifest.json: everything the `tw!` macro knows, derived from
+// the pinned Tailwind design system and the project's legacy CSS. Nothing here
+// is a hand-written table of utilities; every fact comes from asking Tailwind.
+//
+//   node tw-manifest.mjs [config.json]            write the manifest
+//   node tw-manifest.mjs [config.json] --check    exit 1 if it is stale
+//   node tw-manifest.mjs [config.json] --report   also list legacy elements Tailwind already styles
+//   node tw-manifest.mjs [config.json] --resolve  read candidates (one per
+//        line) on stdin, print what Tailwind really does with each as JSON
+//        (used by the Rust tests to verify the macro's approximations)
+import { __unstable__loadDesignSystem, compile } from 'tailwindcss'
+import { Scanner } from '@tailwindcss/oxide'
+import postcss from 'postcss'
+import selectorParser from 'postcss-selector-parser'
+import fs from 'node:fs'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+
+const require = createRequire(import.meta.url)
+const MANIFEST_VERSION = 2
+
+const args = process.argv.slice(2)
+const flags = new Set(args.filter((a) => a.startsWith('--')))
+const configPath = path.resolve(args.find((a) => !a.startsWith('--')) ?? 'tailwind-typed.json')
+const configDir = path.dirname(configPath)
+const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+const resolvePath = (p) => path.resolve(configDir, p.replace(/^~(?=\/)/, process.env.HOME))
+
+const twVersion = JSON.parse(fs.readFileSync(require.resolve('tailwindcss/package.json'), 'utf8')).version
+if (config.tailwind_version && config.tailwind_version !== twVersion) {
+  fail(`config pins tailwind ${config.tailwind_version} but the generator has tailwindcss@${twVersion}; ` +
+    `change generator/package.json to match the binary your build uses`)
+}
+
+const inputPath = resolvePath(config.input)
+const loadOptions = {
+  base: path.dirname(inputPath),
+  async loadStylesheet(id, base) {
+    const file = id === 'tailwindcss' ? require.resolve('tailwindcss/index.css')
+      : id.startsWith('tailwindcss/') ? require.resolve(id)
+      : path.resolve(base, id)
+    return { content: fs.readFileSync(file, 'utf8'), base: path.dirname(file) }
+  },
+}
+const inputCss = fs.readFileSync(inputPath, 'utf8')
+const ds = await __unstable__loadDesignSystem(inputCss, loadOptions)
+
+// ---------------------------------------------------------------------------
+// Candidate → set of "property keys" it sets. A key is the CSS property, or
+// `<nested selector/at-rule>{property}` when the utility nests (space-x-*), so
+// `space-x-2` and `ms-2` don't look like they conflict.
+
+/** @returns {{key: string, prop: string, value: string, important: boolean}[] | null} */
+function decls(candidate) {
+  const css = ds.candidatesToCss([candidate])[0]
+  if (!css) return null
+  const out = []
+  const root = postcss.parse(css)
+  for (const node of root.nodes) {
+    if (node.type !== 'rule') continue // @property, @keyframes
+    const walk = (n, ctx) => {
+      for (const c of n.nodes ?? []) {
+        if (c.type === 'decl') {
+          out.push({ key: ctx.length ? `${ctx.join(' ')}{${c.prop}}` : c.prop, prop: c.prop, value: c.value, important: !!c.important })
+        } else if (c.type === 'rule') walk(c, [...ctx, c.selector.replace(/\s+/g, ' ')])
+        else if (c.type === 'atrule') walk(c, [...ctx, `@${c.name} ${c.params}`.trim()])
+      }
+    }
+    walk(node, [])
+  }
+  return out
+}
+
+const ok = (c) => ds.candidatesToCss([c])[0] != null
+const propSets = []
+const propSetIndex = new Map()
+function intern(ds_) {
+  if (!ds_) return null
+  const keys = [...new Set(ds_.map((d) => d.key))].sort()
+  const id = keys.join('\n')
+  if (!propSetIndex.has(id)) { propSetIndex.set(id, propSets.length); propSets.push(keys) }
+  return propSetIndex.get(id)
+}
+const props = (candidate) => intern(decls(candidate))
+
+if (flags.has('--resolve')) {
+  const lines = fs.readFileSync(0, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean)
+  const out = {}
+  for (const c of lines) { const d = decls(c); out[c] = d ? [...new Set(d.map((x) => x.key))].sort() : null }
+  process.stdout.write(JSON.stringify(out, null, 1) + '\n')
+  process.exit(0)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Every class Tailwind suggests (theme-backed values, static utilities).
+
+const classes = {}
+const modifierNames = new Map() // root -> Set of named modifiers seen in metadata
+for (const [name, meta] of ds.getClassList()) {
+  const p = props(name)
+  if (p === null) continue
+  // low bit: the class takes a modifier (bg-red-500/50, text-sm/6). The
+  // metadata misses some (`shadow/20` is valid), so probe as well.
+  classes[name] = p * 2 + (meta.modifiers?.length || ok(`${name}/50`) ? 1 : 0)
+  if (meta.modifiers?.length) {
+    for (const root of rootsOf(name)) {
+      if (!modifierNames.has(root)) modifierNames.set(root, new Set())
+      for (const m of meta.modifiers) modifierNames.get(root).add(m)
+    }
+  }
+}
+function rootsOf(name) {
+  const n = name.replace(/^-/, '')
+  return ds.utilities.keys('functional').filter((r) => n.startsWith(r + '-'))
+}
+
+// ---------------------------------------------------------------------------
+// 2. Functional utilities accept open-ended values (p-13, w-7/9, bg-[#abc],
+// px-(--x), bg-red-500/37) that no list can enumerate. Probe each root with
+// one sample per value shape; the macro classifies the user's value into the
+// same shapes and reuses the answer. Arbitrary values are matched by the set
+// of CSS data types they satisfy (Tailwind's own inferDataType predicates,
+// ported in tailwind-typed-core), so one sample per type signature suffices.
+
+const BARE = { int: '13', zero: '0', quarter: '13.25', decimal: '13.3', fraction: '7/9' }
+const ARBITRARY_SAMPLES = [
+  '#caedd5', 'rgb(1_2_3)', 'red', 'transparent', '3px', '-2px', '1.5rem', '0', '50%', '2', '1.5', '-1',
+  '16/9', '45deg', 'url(x.png)', 'linear-gradient(red,blue)', 'center', 'top_left', 'cover', 'auto',
+  'none', 'serif', 'Inter', '"Inter",sans-serif', 'small', 'larger', 'thin', '1px_2px', '1px_solid_red',
+  '1_0_0', 'calc(1px+2px)', 'min(1px,2px)', 'var(--x)', 'calc(var(--x)*2)', '1fr_2fr',
+  'repeat(3,minmax(0,1fr))', 'span_2/span_2', '0_1px_2px_red', 'ease-in', '200ms',
+]
+const DATA_TYPES = ['color', 'length', 'percentage', 'ratio', 'number', 'integer', 'url', 'position',
+  'bg-size', 'line-width', 'image', 'family-name', 'generic-name', 'absolute-size', 'relative-size',
+  'angle', 'vector']
+
+const functional = {}
+for (const root of ds.utilities.keys('functional').sort()) {
+  const f = {}
+  const put = (obj, key, val) => { if (val !== null) (f[obj] ??= {})[key] = val }
+  for (const [shape, v] of Object.entries(BARE)) {
+    put('bare', shape, props(`${root}-${v}`))
+    put('neg', shape, props(`-${root}-${v}`))
+  }
+  // Which value shapes take a modifier: border-[red]/50 does, border-2/50 doesn't
+  f.mod_ok = [
+    ...Object.entries(BARE).filter(([s, v]) => s !== 'fraction' && ok(`${root}-${v}/50`)).map(([s]) => s),
+    ...(ok(`${root}-(--x)/50`) ? ['var'] : []),
+  ]
+  f.arb_mod = ARBITRARY_SAMPLES.map((s) => ok(`${root}-[${s}]/50`))
+  f.arb = ARBITRARY_SAMPLES.map((s) => props(`${root}-[${s}]`))
+  if (f.arb.every((x) => x === null)) delete f.arb
+  for (const t of DATA_TYPES) {
+    put('arb_typed', t, props(`${root}-[${t}:var(--x)]`))
+    put('var_typed', t, props(`${root}-(${t}:--x)`))
+  }
+  // Untyped `(--x)`: Tailwind can't see the value, so it picks a fixed
+  // property (bg-(--x) is background-color). The macro compares this with
+  // what the variable's actual value would select.
+  const v = props(`${root}-(--x)`)
+  if (v !== null) f.var = v
+  f.neg_arb = ARBITRARY_SAMPLES.map((s) => props(`-${root}-[${s}]`))
+  if (f.neg_arb.every((x) => x === null)) delete f.neg_arb
+  put('neg', 'var', props(`-${root}-(--x)`))
+  // `rounded`, `shadow`: the root alone, when getClassList() leaves it out
+  const alone = classes[root] === undefined ? props(root) : null
+  if (alone !== null) f.alone = alone
+  // Modifiers: probe on a class from this root that advertises modifiers.
+  const base = Object.keys(classes).find((c) => c.startsWith(root + '-') && rootsOf(c).at(-1) === root &&
+    modifierNames.has(root) && ds.candidatesToCss([`${c}/50`])[0])
+  if (base) {
+    const m = {}
+    for (const [shape, s] of Object.entries({ int: '37', decimal: '37.5', arb: '[0.3]', var: '(--x)' })) {
+      m[shape] = ds.candidatesToCss([`${base}/${s}`])[0] != null
+    }
+    // Properties a modifier adds (shadow-md/20 sets --tw-shadow-alpha)
+    const without = new Set(propSets[props(base)])
+    m.adds = propSets[props(`${base}/50`)].filter((k) => !without.has(k))
+    m.named = [...modifierNames.get(root)].filter((n) => !/^\d+(\.\d+)?$/.test(n) &&
+      ds.candidatesToCss([`${base}/${n}`])[0] != null).sort()
+    f.modifier = m
+  }
+  if (Object.keys(f).length) functional[root] = f
+}
+
+// ---------------------------------------------------------------------------
+// 3. Variants.
+
+const variants = ds.getVariants().map((v) => {
+  const sep = v.name === '@' ? '' : '-'
+  const kind = ds.variants.kind(v.name)
+  return {
+    name: v.name,
+    kind,
+    values: v.values,
+    // `data-[open]`, `group-[.x]`: bracketed argument accepted
+    arbitrary: v.isArbitrary && ok(`${v.name}${sep}[open]:flex`),
+    // `data-open`, `supports-grid`: any bare word accepted
+    bare_word: ok(`${v.name}${sep}zz:flex`),
+    // `nth-3`: any bare integer accepted
+    bare_number: ok(`${v.name}${sep}3:flex`),
+    // `group-hover/item`, `@md/sidebar`
+    named: ok(`${v.name}${sep}${kind === 'compound' ? 'hover' : v.values[0]}/item:flex`),
+    // compound variants (`group-*`, `not-*`): which variants may follow
+    children: kind === 'compound' ? ds.getVariants().filter((c) => {
+      const k = ds.variants.kind(c.name)
+      const csep = c.name === '@' ? '' : '-'
+      const child = k === 'static' ? c.name : k === 'compound' ? `${c.name}-hover`
+        : c.values.length ? `${c.name}${csep}${c.values[0]}` : `${c.name}${csep}[x]`
+      return ok(`${v.name}-${child}:flex`)
+    }).map((c) => c.name) : undefined,
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 4. CSS custom properties: @theme (incl. Tailwind's defaults) + legacy :root.
+
+const vars = {}
+for (const [name, { value }] of ds.theme.entries()) vars[name] = value.replace(/\s+/g, ' ')
+
+// ---------------------------------------------------------------------------
+// 5. Legacy CSS: classes whose name Tailwind also generates a rule for.
+
+const compiled = await compile(inputCss, loadOptions) // for its @source list
+
+const localVars = new Set()
+const readVars = new Set() // custom properties some legacy rule reads with var()
+const legacySimple = new Map() // class -> Map(prop -> {value, important})
+const legacyOther = new Map() // class -> [{selector, decls}] for every other selector that matches elements with it
+for (const file of config.legacy ?? []) {
+  const root = postcss.parse(fs.readFileSync(resolvePath(file), 'utf8'), { from: file })
+  root.walkDecls((d) => { for (const [, v] of d.value.matchAll(/var\(\s*(--[\w-]+)/g)) readVars.add(v) })
+  root.walkRules((rule) => {
+    const ctx = []
+    for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+      if (p.type === 'atrule') ctx.unshift(`@${p.name} ${p.params}`)
+      if (p.type === 'rule') ctx.unshift(p.selector)
+    }
+    if (ctx.some((c) => /^@(-\w+-)?keyframes/.test(c))) return
+    for (const sel of rule.selectors) {
+      if (ctx.length === 0 && sel.trim() === ':root') {
+        rule.walkDecls(/^--/, (d) => { vars[d.prop] ??= d.value.replace(/\s+/g, ' ') })
+        continue
+      }
+      // Set somewhere other than :root (`.progress { --size: … }`): defined,
+      // but its value depends on the element, so it carries no value.
+      rule.walkDecls(/^--/, (d) => { if (!(d.prop in vars)) localVars.add(d.prop) })
+      const ast = selectorParser().astSync(sel)
+      const nodes = ast.nodes[0]?.nodes ?? []
+      const simple = ctx.length === 0 && nodes.length === 1 && nodes[0].type === 'class'
+      const ruleDecls = new Map()
+      rule.each((d) => { if (d.type === 'decl') ruleDecls.set(d.prop, { value: d.value, important: !!d.important }) })
+      const positive = new Set()
+      ast.walkClasses((c) => {
+        // `.card:not(.bg-transparent)` doesn't match elements with the class
+        for (let p = c.parent; p; p = p.parent) if (p.type === 'pseudo' && p.value === ':not') return
+        positive.add(c.value)
+      })
+      for (const cls of positive) {
+        if (simple) {
+          const m = legacySimple.get(cls) ?? new Map()
+          for (const [k, v] of ruleDecls) m.set(k, v)
+          legacySimple.set(cls, m)
+        } else {
+          const list = legacyOther.get(cls) ?? []
+          list.push({ selector: [...ctx, sel.trim()].join(' → '), decls: ruleDecls })
+          legacyOther.set(cls, list)
+        }
+      }
+    }
+  })
+}
+
+const norm = (v) => v.replace(/\s+/g, ' ').replace(/\s*([(),*/+])\s*/g, '$1').trim().toLowerCase()
+
+// Two declarations are the same if their values are textually equal after
+// resolving var() through the known custom properties and evaluating simple
+// calc() arithmetic. Legacy `.p-2 { padding: calc(2 * var(--space-100)) }`
+// equals Tailwind's `calc(var(--spacing) * 2)` when both tokens are 0.25rem.
+function resolveVars(v, local = {}, depth = 0) {
+  if (depth > 10) return v
+  const r = v.replace(/var\(\s*(--[\w-]+)\s*(?:,([^()]*))?\)/g, (all, name, fb) => {
+    const val = local[name] ?? vars[name]
+    return val !== undefined ? `(${val})` : fb !== undefined ? `(${fb.trim()})` : all
+  })
+  return r === v ? v : resolveVars(r, local, depth + 1)
+}
+const ROOT_PX = 16
+function evaluate(v, local) {
+  const src = norm(resolveVars(v, local)).replace(/calc\(/g, '(')
+  let i = 0
+  const peek = () => src[i]
+  const num = () => {
+    const m = /^-?\d*\.?\d+(?:e-?\d+)?(px|rem|%|deg|ms|s)?/.exec(src.slice(i))
+    if (!m) throw 0
+    i += m[0].length
+    const n = parseFloat(m[0])
+    const unit = m[1] ?? ''
+    return unit === 'rem' ? { n: n * ROOT_PX, u: 'px' } : { n, u: unit }
+  }
+  const atom = () => {
+    if (peek() === '(') { i++; const x = expr(); if (src[i++] !== ')') throw 0; return x }
+    return num()
+  }
+  const term = () => {
+    let a = atom()
+    while (peek() === '*' || peek() === '/') {
+      const op = src[i++]; const b = atom()
+      if (op === '*') { if (a.u && b.u) throw 0; a = { n: a.n * b.n, u: a.u || b.u } }
+      else { if (b.u) throw 0; a = { n: a.n / b.n, u: a.u } }
+    }
+    return a
+  }
+  const expr = () => {
+    let a = term()
+    while (peek() === '+' || (peek() === '-' && src[i - 1] !== '(')) {
+      const op = src[i++]; const b = term()
+      if (a.u !== b.u && a.n !== 0 && b.n !== 0) throw 0
+      a = { n: op === '+' ? a.n + b.n : a.n - b.n, u: a.u || b.u }
+    }
+    return a
+  }
+  try { const x = expr(); if (i !== src.length) throw 0; return `${+x.n.toFixed(4)}${x.u}` } catch { return null }
+}
+// `local`: the legacy rule's own custom properties (`.right-2 { --right: …; right: var(--right) }`).
+function sameValue(tw, legacy, local) {
+  if (norm(tw) === norm(legacy)) return true
+  const a = evaluate(tw, {}), b = evaluate(legacy, local)
+  if (a !== null && a === b) return true
+  return norm(resolveVars(tw)) === norm(resolveVars(legacy, local))
+}
+// Two hazards per class X that Tailwind also generates:
+//  A. usage:    a Tailwind element gets legacy `.X { }` declarations too
+//               (bug: legacy .font-medium adds letter-spacing; .h-1 is another scale)
+//  B. emission: legacy elements carrying X get Tailwind's declarations too
+//               (bug: Tailwind's .whitespace-normal made a legacy counter wrap).
+//     Harmless when that legacy rule already sets the same property itself.
+const collisions = {} // class -> tw! error
+const emission = {} // class -> repo-level emission hazard (not a tw! error)
+const emissionWhere = {} // class -> first file the scanner found it in
+// Properties that only do something on a flex/grid container.
+const CONTAINER_PROPS = new Set(['justify-content', 'justify-items', 'align-items', 'align-content', 'place-items',
+  'place-content', 'gap', 'row-gap', 'column-gap', 'flex-direction', 'flex-wrap', 'flex-flow', 'grid-template-columns',
+  'grid-template-rows', 'grid-template-areas', 'grid-auto-flow', 'grid-auto-columns', 'grid-auto-rows'])
+
+// allow_collisions: ["cls"] (everything) or {"cls": "usage" | "emission" | "all"}
+function allowed(cls) {
+  const a = config.allow_collisions ?? []
+  if (Array.isArray(a)) return a.includes(cls) ? 'all' : null
+  const kind = a[cls] ?? null
+  if (kind !== null && !['usage', 'emission', 'all'].includes(kind)) fail(`allow_collisions.${cls}: expected "usage", "emission" or "all"`)
+  return kind
+}
+
+// Which classes Tailwind's own scanner (same @source config, same ignore
+// rules) finds in the sources, ignoring the inside of tw! literals: those are
+// the uses being checked, not pre-existing emitters.
+let scanned = null
+function emittedBy(cls) {
+  if (scanned === null) {
+    scanned = new Map()
+    const sources = [...compiled.sources]
+    if (compiled.root && compiled.root !== 'none') sources.push({ ...compiled.root, negated: false })
+    const scanner = new Scanner({ sources })
+    scanner.scan()
+    const TW_LITERAL = /\b(tw(?:_fmt)?!\s*[([{]\s*|#\[tw\(\s*)(r(#*)"[\s\S]*?"\3|"(?:[^"\\]|\\.)*")/g
+    for (const file of scanner.files) {
+      let content
+      try { content = fs.readFileSync(file, 'utf8') } catch { continue }
+      if (/\btw(_fmt)?!|#\[tw\(/.test(content)) {
+        content = content.replace(TW_LITERAL, (all, head, lit) => head + lit.replace(/[^\n]/g, ' '))
+      }
+      const rel = path.relative(configDir, file)
+      for (const { candidate } of scanner.getCandidatesWithPositions({ content, extension: path.extname(file).slice(1) })) {
+        if (!scanned.has(candidate)) scanned.set(candidate, rel)
+      }
+    }
+  }
+  return scanned.get(cls) ?? null
+}
+
+const showDecl = (prop, d) => `${prop}: ${d.value}${d.important ? ' !important' : ''}`
+for (const cls of [...new Set([...legacySimple.keys(), ...legacyOther.keys()])].sort()) {
+  const tw = decls(cls)
+  if (!tw) continue
+  const twTop = tw.filter((d) => d.key === d.prop)
+  const simple = legacySimple.get(cls) ?? new Map()
+  const localOf = (m) => Object.fromEntries([...m].filter(([p]) => p.startsWith('--')).map(([p, l]) => [p, l.value]))
+  const problems = []
+
+  // A
+  for (const [prop, l] of simple) {
+    const t = twTop.find((d) => d.prop === prop)
+    // An extra custom property nothing reads (`.overflow-hidden { --overflow: hidden }`) is inert.
+    if (!t && prop.startsWith('--') && !readVars.has(prop)) continue
+    if (!t) problems.push(`also sets \`${showDecl(prop, l)}\``)
+    else if (!sameValue(t.value, l.value, localOf(simple))) {
+      problems.push(`sets \`${showDecl(prop, l)}\` where Tailwind sets \`${prop}: ${t.value}\``)
+    } else if (l.important && !t.important) {
+      // Same value, but legacy's !important beats every Tailwind utility for
+      // this property on the same element (e.g. `font-medium md:font-bold`).
+      problems.push(`sets \`${showDecl(prop, l)}\`, which overrides every Tailwind \`${prop}\` utility on the element`)
+    }
+  }
+
+  // B: for each legacy selector matching elements with the class, which
+  // Tailwind declarations would newly apply to them.
+  const targets = [...(simple.size ? [{ selector: `.${cls}`, decls: simple }] : []), ...(legacyOther.get(cls) ?? [])]
+  const hits = []
+  for (const { selector, decls: ld } of targets) {
+    const added = twTop.filter((t) => !t.prop.startsWith('--tw-') && !ld.has(t.prop))
+    if (!added.length) continue
+    const containerOnly = added.every((t) => CONTAINER_PROPS.has(t.prop))
+    hits.push(`\`${selector}\` (gets ${added.map((t) => `\`${t.prop}: ${t.value}\``).join(', ')}` +
+      `${containerOnly ? '; matters only where that element is a flex/grid container' : ''})`)
+  }
+
+  const allow = allowed(cls)
+  if (problems.length && allow !== 'usage' && allow !== 'all') {
+    collisions[cls] = `legacy \`.${cls}\` ${problems.join('; ')}`
+  }
+  if (hits.length && allow !== 'emission' && allow !== 'all') {
+    const hazard = `Tailwind's \`.${cls}\` rule also styles legacy elements: ` +
+      hits.slice(0, 3).join(', ') + (hits.length > 3 ? ` (+${hits.length - 3} more)` : '')
+    const where = emittedBy(cls)
+    if (where) {
+      // Already emitted because some source spells the class: the hazard exists
+      // whether or not a tw! literal uses it, so it's a repo-level finding.
+      // (The location goes to --report only: storing it would make the manifest
+      // change whenever that file is edited.)
+      emission[cls] = `${hazard}. Already emitted, because the sources spell it outside tw!`
+      emissionWhere[cls] = where
+    } else {
+      // Nothing emits it yet; a tw! literal would be the first.
+      const prefix = collisions[cls] ? `${collisions[cls]}; also, ` : ''
+      collisions[cls] = `${prefix}${hazard}. Nothing emits it yet, so this use would be the first`
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+const manifest = {
+  version: MANIFEST_VERSION,
+  generator: 'tailwind-typed/generator/tw-manifest.mjs',
+  tailwind: twVersion,
+  bans: config.bans ?? {},
+  data_types: DATA_TYPES,
+  arb_samples: ARBITRARY_SAMPLES,
+  prop_sets: propSets,
+  classes,
+  functional,
+  variants,
+  // name -> value; null when defined only on some element (value unknown)
+  vars: Object.fromEntries([...Object.entries(vars), ...[...localVars].filter((v) => !(v in vars)).map((v) => [v, null])]
+    .sort(([a], [b]) => a.localeCompare(b))),
+  // patterns (trailing `*` = prefix) for vars set outside CSS, e.g. inline styles
+  extra_vars: config.extra_vars ?? [],
+  collisions,
+  // class -> emission hazard that already exists (reported by the generator, not a tw! error)
+  emission,
+}
+const out = JSON.stringify(manifest) + '\n'
+const outPath = resolvePath(config.manifest ?? 'tw-manifest.json')
+if (flags.has('--check')) {
+  const current = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : ''
+  if (current !== out) fail(`${path.relative(process.cwd(), outPath)} is stale; regenerate with: node ${process.argv[1]} ${configPath}`)
+  console.log('tw-manifest is up to date')
+} else {
+  fs.writeFileSync(outPath, out)
+  if (flags.has('--report')) {
+    for (const [cls, msg] of Object.entries(emission)) console.log(`${cls}: ${msg} (e.g. ${emissionWhere[cls]})`)
+  }
+  console.log(`wrote ${outPath}: ${Object.keys(classes).length} classes, ${Object.keys(functional).length} functional roots, ` +
+    `${variants.length} variants, ${Object.keys(vars).length} vars, ${Object.keys(collisions).length} legacy collisions, ` +
+    `${Object.keys(emission).length} existing emission hazards (list them with --report), ` +
+    `${(out.length / 1024).toFixed(0)} KiB`)
+}
+
+function fail(msg) { console.error(`error: ${msg}`); process.exit(1) }

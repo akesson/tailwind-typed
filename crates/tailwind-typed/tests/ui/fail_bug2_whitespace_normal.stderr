@@ -1,0 +1,7 @@
+error: `whitespace-normal` collides with a legacy class: Tailwind's `.whitespace-normal` rule also styles legacy elements: `.whitespace-normal` (gets `white-space: normal`). Nothing emits it yet, so this use would be the first
+         |  whitespace-normal
+         |  ^^^^^^^^^^^^^^^^^
+ --> tests/ui/fail_bug2_whitespace_normal.rs:4:17
+  |
+4 |     let _ = tw!("whitespace-normal");
+  |                 ^^^^^^^^^^^^^^^^^^^

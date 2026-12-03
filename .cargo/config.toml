@@ -1,0 +1,4 @@
+# This repo's own tests use the fixture manifest (Tailwind 4.1.5 defaults +
+# a legacy CSS reproducing bugs found while migrating a real app).
+[env]
+TAILWIND_TYPED_MANIFEST = { value = "crates/tailwind-typed-core/tests/fixture/tw-manifest.json", relative = true }

@@ -1,0 +1,7 @@
+error: `h-1` collides with a legacy class: legacy `.h-1` sets `height: calc(0.64 * var(--size))` where Tailwind sets `height: calc(var(--spacing) * 1)`
+         |  flex h-1
+         |       ^^^
+ --> tests/ui/fail_bug3_h1.rs:4:17
+  |
+4 |     let _ = tw!("flex h-1");
+  |                 ^^^^^^^^^^

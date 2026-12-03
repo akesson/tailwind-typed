@@ -1,0 +1,39 @@
+error: `{n}` is glued to a class: interpolate whole class lists separated by spaces, so every class is written out where tw! can check it
+         |  {extra} p-{n}
+         |            ^^^
+ --> tests/ui/fail_fmt.rs:6:21
+  |
+6 |     let _ = tw_fmt!("{extra} p-{n}");
+  |                     ^^^^^^^^^^^^^^^
+
+error: unknown utility `font-medum`: Tailwind 4.1.5 generates nothing for it; did you mean `font-medium`?
+         |  {extra} font-medum
+         |          ^^^^^^^^^^
+ --> tests/ui/fail_fmt.rs:7:21
+  |
+7 |     let _ = tw_fmt!("{extra} font-medum");
+  |                     ^^^^^^^^^^^^^^^^^^^^
+
+error: not a Rust expression: cannot parse string into token stream
+         |  {s.len(} p-2
+         |  ^^^^^^^^
+  --> tests/ui/fail_fmt.rs:11:21
+   |
+11 |     let _ = tw_fmt!("{s.len(} p-2");
+   |                     ^^^^^^^^^^^^^^
+
+error: `{s.len()}` is glued to a class: interpolate whole class lists separated by spaces, so every class is written out where tw! can check it
+         |  p-{s.len()}
+         |    ^^^^^^^^^
+  --> tests/ui/fail_fmt.rs:12:21
+   |
+12 |     let _ = tw_fmt!("p-{s.len()}");
+   |                     ^^^^^^^^^^^^^
+
+error: unknown utility `font-medum`: Tailwind 4.1.5 generates nothing for it; did you mean `font-medium`?
+         |  flex font-medum
+         |       ^^^^^^^^^^
+  --> tests/ui/fail_fmt.rs:15:33
+   |
+15 |     let _ = tailwind_typed::tw!(r#"flex font-medum"#);
+   |                                 ^^^^^^^^^^^^^^^^^^^^
