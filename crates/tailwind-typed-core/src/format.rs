@@ -1,0 +1,120 @@
+//! `tw_fmt!` format strings: classes and `{…}` placeholders. Shared by the
+//! macro and `cargo tw`, so both agree on what a placeholder is.
+
+use crate::Diagnostic;
+
+pub struct Placeholder {
+    /// Text between the braces.
+    pub inner: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+pub struct Format {
+    /// The literal with every placeholder blanked (same byte offsets): what gets checked.
+    pub checked: String,
+    /// The literal text between placeholders (one more than placeholders), still escaped.
+    pub pieces: Vec<String>,
+    pub placeholders: Vec<Placeholder>,
+}
+
+/// Splits a format string into checkable text and placeholders: `{}`, `{0}`,
+/// `{name}` (an argument or a captured variable) or any expression
+/// (`{item.class()}`, `{Size::Md.tw()}`).
+pub fn parse_format(value: &str) -> Result<Format, Diagnostic> {
+    let bytes = value.as_bytes();
+    let mut checked = bytes.to_vec();
+    let mut pieces = Vec::new();
+    let mut placeholders = Vec::new();
+    let mut i = 0;
+    let mut copied = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' | b'}' if bytes.get(i + 1) == Some(&bytes[i]) => i += 2,
+            b'}' => {
+                return Err(Diagnostic {
+                    start: i,
+                    end: i + 1,
+                    message: "unmatched `}` in format string (write `}}`)".into(),
+                })
+            }
+            b'{' => {
+                let end = matching_brace(bytes, i).ok_or_else(|| Diagnostic {
+                    start: i,
+                    end: value.len(),
+                    message: "unclosed `{` in format string".into(),
+                })?;
+                let touches = |b: Option<&u8>| b.is_some_and(|b| !b.is_ascii_whitespace());
+                if touches(i.checked_sub(1).and_then(|p| bytes.get(p))) || touches(bytes.get(end)) {
+                    return Err(Diagnostic {
+                        start: i,
+                        end,
+                        message: format!(
+                            "`{}` is glued to a class: interpolate whole class lists separated by spaces, \
+                             so every class is written out where tw! can check it",
+                            &value[i..end]
+                        ),
+                    });
+                }
+                let inner = &value[i + 1..end - 1];
+                if has_format_spec(inner) {
+                    return Err(Diagnostic {
+                        start: i,
+                        end,
+                        message: format!("`{}`: format specs don't apply to class lists", &value[i..end]),
+                    });
+                }
+                pieces.push(value[copied..i].to_string());
+                copied = end;
+                placeholders.push(Placeholder { inner: inner.to_string(), start: i, end });
+                checked[i..end].fill(b' ');
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    pieces.push(value[copied..].to_string());
+    let checked = String::from_utf8(checked).expect("only ASCII bytes were replaced");
+    Ok(Format { checked, pieces, placeholders })
+}
+
+/// Index just past the `}` closing the `{` at `open`, skipping nested braces
+/// and string/char literals inside an expression.
+pub fn matching_brace(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0;
+    let mut i = open;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'\'' if bytes.get(i + 2) == Some(&b'\'') => i += 2,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// `{name:>4}`, `{0:?}`: an argument with a format spec (a `::` path is not one).
+fn has_format_spec(inner: &str) -> bool {
+    match inner.find(':') {
+        Some(p) if inner[p + 1..].starts_with(':') => false,
+        Some(p) => {
+            let arg = inner[..p].trim();
+            let arg = arg.strip_prefix("r#").unwrap_or(arg);
+            arg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        }
+        None => false,
+    }
+}

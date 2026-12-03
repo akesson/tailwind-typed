@@ -52,7 +52,9 @@ tw_fmt!("px-3 {size}")
 ```
 
 - A `const` placeholder (a path ending in an `UPPER_CASE` name, like `{BASE}` or `{styles::CARD}`) is
-  checked by value, already in `cargo check` and rust-analyzer.
+  checked by value, already in `cargo check` and rust-analyzer. Such a const must be a `Tw` or a
+  `TwVariant` value (an `Option<Tw>` const is a compile error; bind it to a lowercase name first: `let maybe = MAYBE;`). For
+  `{Self::CARD}` and `{T::CLS}` the value check runs in a full build only.
 - A `TwVariant` placeholder is checked against every variant its type can hold. The macro doesn't know
   the type, only the compiler does, so this check runs when the code is built (`cargo build`,
   `dx serve`), not in `cargo check`.
@@ -154,8 +156,8 @@ directory, honoring `.gitignore`. The literals are found by lexing, so uses insi
 
 - **fmt** uses Tailwind's own order (`getClassOrder`), the order prettier-plugin-tailwindcss produces:
   `"p-2 flex hover:p-4 mt-1"` → `"mt-1 flex p-2 hover:p-4"`. In `tw_fmt!` each run of classes
-  between placeholders is sorted and the placeholders stay where they are. Multi-line literals and
-  literals with escapes are left as written.
+  between placeholders is sorted, the placeholders stay where they are, and the literal's whitespace
+  and line breaks are kept. Literals with escape sequences (`\t`) are left as written.
 - **inline** writes the file named by `"inline"` in the config. Including it in the Tailwind input
   together with `@source not` for the `.rs` files makes Tailwind generate exactly the checked
   classes, and nothing for words in legacy class strings (no new emission hazards). The trade-off:
@@ -167,6 +169,16 @@ directory, honoring `.gitignore`. The literals are found by lexing, so uses insi
 
 Node is needed for `manifest`, `fmt` and `dead`: they ask Tailwind's design system or parse the
 legacy CSS with PostCSS. `inline` is pure Rust.
+
+## Compile time
+
+Proc macros and their dependencies build without optimization by default. Checking is fast enough
+either way, but with optimization reading the manifest drops from ~50 ms to ~4 ms per crate:
+
+```toml
+[profile.dev.build-override]
+opt-level = 3
+```
 
 ## Limits
 

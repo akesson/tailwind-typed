@@ -10,7 +10,7 @@ pub type PropSet = u32;
 
 #[derive(Debug, Deserialize)]
 pub struct Manifest {
-    pub version: u32,
+    version: u32,
     pub tailwind: String,
     #[serde(default)]
     pub bans: Bans,
@@ -52,7 +52,7 @@ pub struct Bans {
     pub utilities: HashMap<String, String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Functional {
     /// Bare value shapes (`int`, `zero`, `quarter`, `decimal`, `fraction`) → properties.
     #[serde(default)]
@@ -117,21 +117,24 @@ pub struct VariantInfo {
 
 impl Manifest {
     pub fn from_json(json: &str) -> Result<Manifest, String> {
-        // Check the version first, so an old/new manifest gives a clear message
-        // instead of a missing-field error.
         #[derive(Deserialize)]
         struct Version {
             version: u32,
         }
-        let v: Version = serde_json::from_str(json).map_err(|e| format!("invalid tw-manifest.json: {e}"))?;
-        if v.version != MANIFEST_VERSION {
+        // One full parse; the version-only parse runs just to explain a failure,
+        // so an old/new manifest gives a version message, not a missing field.
+        let parsed = serde_json::from_str::<Manifest>(json);
+        let version = match &parsed {
+            Ok(m) => m.version,
+            Err(_) => serde_json::from_str::<Version>(json).map_or(MANIFEST_VERSION, |v| v.version),
+        };
+        if version != MANIFEST_VERSION {
             return Err(format!(
-                "tw-manifest.json has format version {}, this tailwind-typed reads version {MANIFEST_VERSION}; \
-                 regenerate it with the generator from the same tailwind-typed release",
-                v.version
+                "tw-manifest.json has format version {version}, this tailwind-typed reads version {MANIFEST_VERSION}; \
+                 regenerate it with `cargo tw manifest` from the same tailwind-typed release"
             ));
         }
-        serde_json::from_str(json).map_err(|e| format!("invalid tw-manifest.json: {e}"))
+        parsed.map_err(|e| format!("invalid tw-manifest.json: {e}"))
     }
 
     /// Type signature of each of [`Manifest::arb_samples`].
