@@ -188,12 +188,23 @@ disagreements.
 
 ## Setup
 
-1. Install the tool: `cargo install --git https://github.com/akesson/tailwind-typed cargo-tw`,
-   or the prebuilt binary of a tagged release (Linux, macOS, Windows):
-   `cargo binstall --git https://github.com/akesson/tailwind-typed cargo-tw`.
+1. Install the tool, in the same version as the `tailwind-typed` dependency (they are released
+   together, and `cargo tw check` fails when they differ):
+
+   ```sh
+   cargo binstall cargo-tw@0.1.0          # prebuilt binary (Linux, macOS, Windows)
+   cargo install cargo-tw@0.1.0 --locked  # or built from source
+   ```
+
+   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.1.0 cargo-tw`
+   (`cargo binstall --git … cargo-tw` for the binary).
+
    It embeds the Node generator and installs `tailwindcss` and `@tailwindcss/oxide` of the version in
-   `"tailwind_version"` into the user cache (`~/.cache/tailwind-typed/`, `%LOCALAPPDATA%` on Windows)
-   on first use, so Node.js and npm must be available. Set it to the Tailwind your build uses;
+   `"tailwind_version"` into the user cache on first use, so Node.js and npm must be available. The
+   cache is `$XDG_CACHE_HOME/tailwind-typed/` (`~/.cache/tailwind-typed/` by default,
+   `%LOCALAPPDATA%` on Windows). In CI, keep that directory in the job cache, or run
+   `cargo tw install` when building the image (it needs only `tailwind-typed.json`), so jobs don't
+   download Tailwind each time. Set `"tailwind_version"` to the Tailwind your build uses;
    4.1.5 (the default) installs from a lockfile, other versions (tested: 4.1.18, 4.2.4, 4.3.5) from npm.
    Tailwind's design-system API is unstable, so a minor version outside 4.1 to 4.3 prints a warning,
    and a version without that API is an error; this repository's CI compares the checker with the
@@ -227,11 +238,15 @@ disagreements.
      (both checks) or per check: `{"overflow-hidden": "emission"}` (`"usage"`, `"emission"`, `"all"`).
    - `bans`: a banned variant also matches inside compound variants (`hover` bans `group-hover`).
 3. Regenerate with `cargo tw manifest` after changing the config or the CSS (the macro tells you).
-   In CI, run `cargo tw check`: it fails if the manifest is stale, a literal is unsorted or the
-   inline file is outdated. `cargo tw manifest --report` lists legacy elements that Tailwind already
+   Commit `tw-manifest.json` (one entry per line, so it diffs and merges), so a build needs neither
+   Node nor `cargo-tw`; or keep it out of git and run `cargo tw manifest` before every build.
+   In CI, run `cargo tw check`: it fails if the manifest is stale, a literal is unsorted, the
+   inline file is outdated, or `cargo-tw` and the `tailwind-typed` in `Cargo.lock` are different
+   releases. `cargo tw manifest --report` lists legacy elements that Tailwind already
    styles. The legacy CSS must exist first, so if it's a build output, run the check after the build
    (a missing legacy file doesn't make the macro report the manifest stale).
-4. Depend on `tailwind-typed` (with `features = ["dioxus"]` for `class: tw!(…)` in rsx). The macro uses the nearest `tw-manifest.json` in the compiling crate's
+4. Depend on `tailwind-typed`: `cargo add tailwind-typed@0.1` (with `--features dioxus` for
+   `class: tw!(…)` in rsx). The macro uses the nearest `tw-manifest.json` in the compiling crate's
    directory or its parents, or `$TAILWIND_TYPED_MANIFEST` (relative to the crate). Cargo rebuilds
    the crates that use `tw!` when the manifest changes.
 
@@ -246,7 +261,8 @@ disagreements.
 | `cargo tw lint` | list rsx `class:` strings nothing checks (also in `if`/`match` branches), and `unchecked(…)` uses; fails on the former |
 | `cargo tw migrate [--check]` | wrap the `class:` strings that pass the check in `tw!` |
 | `cargo tw dead` | list legacy CSS classes no source file spells out |
-| `cargo tw check` | `manifest --check`, `fmt --check`, `inline --check` (if configured), `lint` (if enabled) |
+| `cargo tw check` | `manifest --check`, `fmt --check`, `inline --check` (if configured), `lint` (if enabled), and that `cargo-tw` matches the `tailwind-typed` in `Cargo.lock` |
+| `cargo tw install` | install the generator for the configured Tailwind into the user cache (for CI images) |
 
 `cargo tw --help` and `--version` work anywhere. An unknown flag, a flag the command doesn't take
 or a stray argument is an error (exit code 2) and nothing is written, so a typo like `--chekc`
@@ -286,7 +302,7 @@ string literals in `tw_fmt!` argument branches count as class literals.
   assembled at runtime (`format!`, derive macros that build class names from a prefix) are reported
   although they're used.
 
-Node is needed for `init`, `manifest`, `fmt` and `dead`: they ask Tailwind's design system or parse
+Node is needed for `install`, and for `init`, `manifest`, `fmt` and `dead`: they ask Tailwind's design system or parse
 the legacy CSS with PostCSS. `inline`, `lint` and `migrate` are pure Rust.
 
 ## Editor support

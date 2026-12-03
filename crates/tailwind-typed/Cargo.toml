@@ -5,6 +5,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories = ["web-programming"]
 rust-version = "1.79"
 
 [features]
@@ -17,3 +20,6 @@ dioxus-core = { version = "0.7", optional = true, default-features = false }
 
 [dev-dependencies]
 trybuild = "1"
+
+[package.metadata.docs.rs]
+all-features = true

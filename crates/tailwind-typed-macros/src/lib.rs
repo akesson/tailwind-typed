@@ -30,7 +30,7 @@ pub fn tw(input: TokenStream) -> TokenStream {
     };
     let manifest = match load_manifest(&lit) {
         Ok(m) => m,
-        Err(e) => return e.into(),
+        Err(e) => return quote!({ #e ::tailwind_typed::Tw::__new("", &[]) }).into(),
     };
     let track = track_manifest(&manifest);
     match tw_value(&manifest, &lit) {
@@ -608,7 +608,11 @@ pub fn derive_tw_variant(input: TokenStream) -> TokenStream {
     };
     let manifest = match load_manifest(&input.ident) {
         Ok(m) => m,
-        Err(e) => return e.into(),
+        // The impls with no classes, so uses of the enum don't add errors of their own.
+        Err(mut e) => {
+            e.extend(variant_impls(&input, &[quote!(_ => ::tailwind_typed::Tw::__new("", &[]))], &[], quote!()));
+            return e.into();
+        }
     };
     let mut errors = proc_macro2::TokenStream::new();
     let mut arms = Vec::new();
@@ -648,9 +652,19 @@ pub fn derive_tw_variant(input: TokenStream) -> TokenStream {
     if !errors.is_empty() {
         return errors.into();
     }
+    variant_impls(&input, &arms, &alts, track_manifest(&manifest)).into()
+}
+
+/// What `#[derive(TwVariant)]` expands to: `arms` map `self` to its `Tw`,
+/// `alts` are every variant's keys.
+fn variant_impls(
+    input: &syn::DeriveInput,
+    arms: &[proc_macro2::TokenStream],
+    alts: &[proc_macro2::TokenStream],
+    track: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
     let name = &input.ident;
     let (impl_g, ty_g, where_g) = input.generics.split_for_impl();
-    let track = track_manifest(&manifest);
     quote! {
         const _: () = { #track };
         impl #impl_g ::tailwind_typed::__private::TwConst for #name #ty_g #where_g {}
@@ -676,7 +690,6 @@ pub fn derive_tw_variant(input: TokenStream) -> TokenStream {
             }
         }
     }
-    .into()
 }
 
 /// Checks `checked` (byte-aligned with `value`): the accepted classes' conflict
@@ -765,6 +778,8 @@ impl std::ops::Deref for Loaded {
 }
 
 /// The manifest, parsed once per compiler process and re-read if it changed.
+/// `Err` holds the compile error to emit, which is empty when this crate was
+/// already told that the manifest can't be loaded.
 /// A manifest whose inputs changed since it was generated is an error: its
 /// answers may be wrong. In a compiler run it is reported once per crate (at
 /// the first call), and later calls check against it, so a crate doesn't get
@@ -823,7 +838,19 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
         }
         Ok(Loaded { path, manifest: c.manifest.clone() })
     };
-    load().map_err(|e| syn::Error::new_spanned(at, e).to_compile_error())
+    load().map_err(|e| {
+        // A missing or unreadable manifest fails every call the same way: in
+        // a compiler run, say it at the crate's first call only.
+        static TOLD: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+        let krate = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default()
+            + &std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
+        let first = TOLD.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(krate);
+        if first || !one_compile_per_process() {
+            syn::Error::new_spanned(at, e).to_compile_error()
+        } else {
+            proc_macro2::TokenStream::new()
+        }
+    })
 }
 
 /// Whether this process compiles one crate and exits (`rustc`, `rustdoc`,

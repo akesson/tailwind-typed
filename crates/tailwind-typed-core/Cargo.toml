@@ -5,6 +5,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories = ["web-programming"]
+rust-version = "1.79"
+# The fixtures are 2.4 MiB of generated test data.
+exclude = ["tests/fixture"]
 
 [dependencies]
 serde.workspace = true

@@ -106,6 +106,12 @@ fn install(version: Option<&str>) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Installs the generator for the config's `tailwind_version` (if it isn't
+/// yet) and returns where: what the other commands do on first use.
+pub fn install_for(config: &Path) -> Result<PathBuf, String> {
+    install(configured_version(config)?.as_deref())
+}
+
 /// Runs the generator with stdout/stderr passed through; returns success.
 pub fn run(config: &Path, flags: &[&str]) -> Result<bool, String> {
     let status = generator(config)?.args(flags).status().map_err(|e| format!("can't run node: {e}"))?;
