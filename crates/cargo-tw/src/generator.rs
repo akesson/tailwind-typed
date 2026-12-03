@@ -5,23 +5,24 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::at;
+
 const SCRIPT: &str = include_str!("../../../generator/tw-manifest.mjs");
 const PACKAGE: &str = include_str!("../../../generator/package.json");
 const LOCK: &str = include_str!("../../../generator/package-lock.json");
 
 /// The Tailwind version the embedded lockfile pins (`generator/package.json`).
 pub fn pinned_version() -> &'static str {
-    let v: serde_json::Value = serde_json::from_str(PACKAGE).expect("embedded package.json");
-    let s = v["dependencies"]["tailwindcss"].as_str().expect("tailwindcss dependency");
-    // 'static: leaked once per process.
-    Box::leak(s.to_string().into_boxed_str())
+    static PINNED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PINNED.get_or_init(|| {
+        let v: serde_json::Value = serde_json::from_str(PACKAGE).expect("embedded package.json");
+        v["dependencies"]["tailwindcss"].as_str().expect("tailwindcss dependency").to_string()
+    })
 }
 
 /// `tailwind_version` from the config, if set.
 fn configured_version(config: &Path) -> Result<Option<String>, String> {
-    let text = std::fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?;
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", config.display()))?;
-    Ok(v.get("tailwind_version").and_then(|v| v.as_str()).map(str::to_string))
+    Ok(crate::read_config(config)?.get("tailwind_version").and_then(|v| v.as_str()).map(str::to_string))
 }
 
 /// The files to install: the pinned lockfile for the pinned version; for
@@ -77,9 +78,9 @@ fn install(version: Option<&str>) -> Result<PathBuf, String> {
     // started together never share an install.
     let tmp = dir.with_extension(std::process::id().to_string());
     let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(io(&tmp))?;
+    std::fs::create_dir_all(&tmp).map_err(at(&tmp))?;
     for (name, content) in &files {
-        std::fs::write(tmp.join(name), content).map_err(io(&tmp))?;
+        std::fs::write(tmp.join(name), content).map_err(at(&tmp))?;
     }
     let locked = files.iter().any(|(n, _)| *n == "package-lock.json");
     let what = version.map_or(String::new(), |v| format!(" for Tailwind {v}"));
@@ -96,17 +97,13 @@ fn install(version: Option<&str>) -> Result<PathBuf, String> {
     if std::fs::rename(&tmp, &dir).is_err() {
         if !ready(&dir) {
             // An incomplete install (an interrupted older cargo-tw) is in the way.
-            std::fs::remove_dir_all(&dir).map_err(io(&dir))?;
-            std::fs::rename(&tmp, &dir).map_err(io(&dir))?;
+            std::fs::remove_dir_all(&dir).map_err(at(&dir))?;
+            std::fs::rename(&tmp, &dir).map_err(at(&dir))?;
         }
         // Otherwise another run finished first.
         let _ = std::fs::remove_dir_all(&tmp);
     }
     Ok(dir)
-}
-
-fn io(p: &Path) -> impl Fn(std::io::Error) -> String + '_ {
-    move |e| format!("{}: {e}", p.display())
 }
 
 /// Runs the generator with stdout/stderr passed through; returns success.

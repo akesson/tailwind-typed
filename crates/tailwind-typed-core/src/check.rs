@@ -120,18 +120,6 @@ pub fn check_classes(m: &Manifest, input: &str) -> Checked {
         let c = parse_candidate(token);
         let mut ok = true;
 
-        // `group`, `peer/item`: markers that `group-*:`/`peer-*:` variants select on.
-        // Tailwind generates nothing for them, so they set nothing.
-        if let Some(name) = marker(m, token) {
-            if name.is_some_and(|n| n.is_empty() || n.contains(['/', ':'])) {
-                d(0, whole, format!("`{token}`: the name after `/` must be a plain word, like `group/item`"));
-            }
-            continue;
-        }
-        if c.variants.is_empty() && !c.important && m.legacy_classes.iter().any(|l| l == token) {
-            continue;
-        }
-
         for &(off, v) in &c.variants {
             if let Err(msg) = check_variant(m, v) {
                 d(off, off + v.len(), msg);
@@ -150,6 +138,15 @@ pub fn check_classes(m: &Manifest, input: &str) -> Checked {
 
         let props = match resolve(m, c.utility) {
             Ok(p) => p,
+            // Classes Tailwind generates nothing for, on purpose: they set nothing.
+            Err(_) if c.variants.is_empty() && !c.important && marker(m, token).is_some() => {
+                // `group`, `peer/item`: markers that `group-*:`/`peer-*:` variants select on.
+                if marker(m, token).flatten().is_some_and(|n| n.is_empty() || n.contains('/')) {
+                    d(0, whole, format!("`{token}`: the name after `/` must be a plain word, like `group/item`"));
+                }
+                continue;
+            }
+            Err(_) if c.variants.is_empty() && !c.important && m.legacy_classes.contains(token) => continue,
             Err(mut msg) => {
                 if msg.starts_with("unknown utility") {
                     if let Some(s) = suggest(c.utility, m.classes.keys().map(String::as_str)) {
@@ -548,10 +545,11 @@ fn variant_ok(m: &Manifest, v: &str) -> bool {
         } else if let Some(inner) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
             info.arbitrary && (!info.attr || attr_selector_ok(&decode_arbitrary(inner)))
         } else {
-            let bare = info.values.iter().any(|x| x == rest)
-                || (info.bare_word && !rest.contains(['[', ']', '(', ')']) && (info.bare_at || !rest.contains('@')))
-                || (info.bare_number && is_digits(rest));
-            bare && (!info.attr || info.values.iter().any(|x| x == rest) || attr_selector_ok(rest))
+            let bare_word = info.bare_word
+                && !rest.contains(['[', ']', '(', ')'])
+                && !rest.contains(|ch| info.bare_reject.contains(ch));
+            info.values.iter().any(|x| x == rest)
+                || ((bare_word || (info.bare_number && is_digits(rest))) && (!info.attr || attr_selector_ok(rest)))
         };
         if ok {
             return true;

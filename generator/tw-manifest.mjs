@@ -56,22 +56,22 @@ track(configPath)
 track(inputPath)
 
 // `@import "pkg"` / `@plugin "pkg"` resolve from the importing file, like a bundler.
-const isPath = (id) => id.startsWith('.') || path.isAbsolute(id)
+const requireFrom = (base) => createRequire(path.join(base, 'noop.js'))
+const resolveFrom = (id, base) =>
+  id.startsWith('.') || path.isAbsolute(id) ? path.resolve(base, id) : requireFrom(base).resolve(id)
 function resolveCss(id, base) {
   if (id === 'tailwindcss') return require.resolve('tailwindcss/index.css')
   if (id.startsWith('tailwindcss/')) return require.resolve(id)
-  if (isPath(id)) return path.resolve(base, id)
-  const req = createRequire(path.join(base, 'noop.js'))
-  const [scope, name, ...rest] = id.split('/')
-  const pkg = id.startsWith('@') ? `${scope}/${name}` : scope
-  if ((id.startsWith('@') ? rest : [name, ...rest].filter(Boolean)).length === 0) {
+  // A bare package name: its `style` entry, if it has one.
+  const [scope, name] = id.split('/')
+  if (id === (id.startsWith('@') ? `${scope}/${name}` : scope) && !id.startsWith('.')) {
     try {
-      const pkgJson = req.resolve(`${pkg}/package.json`)
+      const pkgJson = requireFrom(base).resolve(`${id}/package.json`)
       const style = JSON.parse(fs.readFileSync(pkgJson, 'utf8')).style
       if (style) return path.resolve(path.dirname(pkgJson), style)
     } catch {}
   }
-  return req.resolve(id)
+  return resolveFrom(id, base)
 }
 const loadOptions = {
   base: path.dirname(inputPath),
@@ -82,7 +82,7 @@ const loadOptions = {
   },
   // `@plugin "…"` and `@config "…"` (JavaScript)
   async loadModule(id, base) {
-    const file = isPath(id) ? path.resolve(base, id) : createRequire(path.join(base, 'noop.js')).resolve(id)
+    const file = resolveFrom(id, base)
     track(file)
     const mod = await import(pathToFileURL(file).href)
     return { path: file, module: mod.default ?? mod, base: path.dirname(file) }
@@ -228,13 +228,14 @@ const compiled = await compile(inputCss, loadOptions) // for its @source list
 // 1. Every class Tailwind suggests (theme-backed values, static utilities).
 
 const classes = {}
+// low bit: the class takes a modifier (bg-red-500/50, text-sm/6)
+const encode = (p, takesModifier) => p * 2 + (takesModifier ? 1 : 0)
 const modifierNames = new Map() // root -> Set of named modifiers seen in metadata
 for (const [name, meta] of ds.getClassList()) {
   const p = props(name)
   if (p === null) continue
-  // low bit: the class takes a modifier (bg-red-500/50, text-sm/6). The
-  // metadata misses some (`shadow/20` is valid), so probe as well.
-  classes[name] = p * 2 + (meta.modifiers?.length || ok(`${name}/50`) ? 1 : 0)
+  // The metadata misses some modifiers (`shadow/20` is valid), so probe as well.
+  classes[name] = encode(p, meta.modifiers?.length || ok(`${name}/50`))
   if (meta.modifiers?.length) {
     for (const root of rootsOf(name)) {
       if (!modifierNames.has(root)) modifierNames.set(root, new Set())
@@ -251,7 +252,7 @@ function rootsOf(name) {
 for (const name of ds.utilities.keys('static')) {
   if (classes[name] !== undefined) continue
   const p = props(name)
-  if (p !== null) classes[name] = p * 2 + (ok(`${name}/50`) ? 1 : 0)
+  if (p !== null) classes[name] = encode(p, ok(`${name}/50`))
 }
 
 const classNames = Object.keys(classes)
@@ -339,8 +340,8 @@ const variants = ds.getVariants().map((v) => {
     arbitrary: v.isArbitrary && ok(`${v.name}${sep}[open]:flex`),
     // `data-open`, `supports-grid`: any bare word accepted
     bare_word: ok(`${v.name}${sep}zz:flex`),
-    // …even one with `@` (Tailwind 4.1 accepts `supports-a@b`, 4.3 doesn't)
-    bare_at: ok(`${v.name}${sep}a@b:flex`),
+    // …except one with these characters (4.1.5 accepts `supports-a@b`, later versions don't)
+    bare_reject: kind === 'functional' ? [...'!#$%&*+,.;=?@^`|~\'"\\<>'].filter((ch) => !ok(`${v.name}${sep}a${ch}b:flex`)).join('') : '',
     // `data-*`/`aria-*` in 4.3: the value must form a valid attribute selector
     attr: kind === 'functional' && ok(`${v.name}${sep}[x]:flex`) && !ok(`${v.name}${sep}[.x]:flex`),
     // `nth-3`: any bare integer accepted
@@ -580,7 +581,7 @@ function stringify(m) {
   const entries = Object.entries(m).map(([k, v]) => {
     const key = JSON.stringify(k)
     if (Array.isArray(v) && v.length) return `${key}: [\n${v.map((x) => '  ' + JSON.stringify(x)).join(',\n')}\n]`
-    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) {
+    if (v && typeof v === 'object' && Object.keys(v).length) {
       return `${key}: {\n${Object.entries(v).map(([k2, v2]) => `  ${JSON.stringify(k2)}: ${JSON.stringify(v2)}`).join(',\n')}\n}`
     }
     return `${key}: ${JSON.stringify(v)}`

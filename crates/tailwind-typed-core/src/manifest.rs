@@ -1,9 +1,12 @@
 //! The `tw-manifest.json` model, written by `generator/tw-manifest.mjs`.
 
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const MANIFEST_VERSION: u32 = 3;
+
+/// The manifest's default file name.
+pub const MANIFEST_FILE: &str = "tw-manifest.json";
 
 /// Index into [`Manifest::prop_sets`].
 pub type PropSet = u32;
@@ -40,7 +43,7 @@ pub struct Manifest {
     pub emission: HashMap<String, String>,
     /// Legacy classes accepted in `tw!` literals (config `allow_legacy_classes`).
     #[serde(default)]
-    pub legacy_classes: Vec<String>,
+    pub legacy_classes: HashSet<String>,
     /// Project files the manifest was generated from, relative to the manifest
     /// (`/`-separated), with their [`content_hash`] at generation time.
     #[serde(default)]
@@ -115,8 +118,9 @@ pub struct VariantInfo {
     pub bare_word: bool,
     #[serde(default)]
     pub bare_number: bool,
-    /// A bare word may contain `@` (Tailwind 4.1 accepts `supports-a@b`, 4.3 doesn't).
-    pub bare_at: bool,
+    /// Characters a bare word may not contain (Tailwind 4.1.5 accepts
+    /// `supports-a!b`, later versions reject `!`, `@`, `#` and more).
+    pub bare_reject: String,
     /// The value must form a valid attribute selector (`data-*`, `aria-*` in Tailwind 4.3).
     pub attr: bool,
     #[serde(default)]
@@ -166,6 +170,17 @@ impl Manifest {
     pub fn props(&self, set: PropSet) -> &[String] {
         &self.prop_sets[set as usize]
     }
+
+    /// Inputs whose content changed since the manifest was generated, given
+    /// the manifest's directory. Missing files are not reported: a legacy
+    /// stylesheet may be a build output that doesn't exist yet.
+    pub fn stale_inputs(&self, dir: &std::path::Path) -> Vec<&str> {
+        self.inputs
+            .iter()
+            .filter(|(rel, hash)| std::fs::read(dir.join(rel)).is_ok_and(|b| content_hash(&b) != **hash))
+            .map(|(rel, _)| rel.as_str())
+            .collect()
+    }
 }
 
 /// FNV-1a (32 bit) of `bytes` with every CRLF read as LF, as 8 hex digits: the
@@ -180,17 +195,4 @@ pub fn content_hash(bytes: &[u8]) -> String {
         h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
     }
     format!("{h:08x}")
-}
-
-impl Manifest {
-    /// Inputs whose content changed since the manifest was generated, given
-    /// the manifest's directory. Missing files are not reported: a legacy
-    /// stylesheet may be a build output that doesn't exist yet.
-    pub fn stale_inputs(&self, dir: &std::path::Path) -> Vec<&str> {
-        self.inputs
-            .iter()
-            .filter(|(rel, hash)| std::fs::read(dir.join(rel)).is_ok_and(|b| content_hash(&b) != **hash))
-            .map(|(rel, _)| rel.as_str())
-            .collect()
-    }
 }

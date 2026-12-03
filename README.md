@@ -49,7 +49,7 @@ rsx! {
   Placeholders may be any expression (`{item.bg_class()}`), `{}`/`{0}` take arguments as in `format!`.
   String literals count as class lists where the expression can evaluate to them: an `if`/`match`
   branch, a block's last expression, `Some(…)`, `.then_some(…)`, `.then(|| …)`. An `if` without `else`
-  whose branch is one becomes an `Option`. Inside the format string itself such an expression needs a
+  becomes an `Option` (`None` when the condition is false). Inside the format string itself such an expression needs a
   raw string (`tw_fmt!(r#"{if full { "w-full" } else { "" }}"#)`); an argument reads better.
 
 **Conflicts across parts.** `tw_fmt!` also checks the literal against the parts, and parts against
@@ -142,7 +142,7 @@ those files change.
 
 `tests/exact.rs` compares the macro's answers against real Tailwind for 21,408 utilities (the class
 strings of a real app, anonymized, plus every root × value shape, including roots new in 4.3) and
-2,349 variant forms, for Tailwind 4.1.5, 4.1.18, 4.2.4 and 4.3.5. Current result: no
+2,381 variant forms, for Tailwind 4.1.5, 4.1.18, 4.2.4 and 4.3.5. Current result: no
 disagreements.
 
 ## Setup

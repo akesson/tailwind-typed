@@ -187,7 +187,7 @@ fn legacy_classes_when_allowed() {
     )
     .unwrap();
     assert!(!check(&m, "card flex").is_empty());
-    m.legacy_classes = vec!["card".into(), "progress".into()];
+    m.legacy_classes = ["card".into(), "progress".into()].into();
     assert!(check(&m, "card progress flex").is_empty());
     // a variant or `!` would need a Tailwind rule
     assert!(!check(&m, "md:card").is_empty());

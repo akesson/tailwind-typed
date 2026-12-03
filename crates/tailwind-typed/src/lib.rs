@@ -126,11 +126,6 @@ impl TwString {
     pub fn as_str(&self) -> &str {
         &self.classes
     }
-
-    /// The classes as a `String`.
-    pub fn into_string(self) -> String {
-        self.classes
-    }
 }
 
 impl std::ops::Deref for TwString {
@@ -311,25 +306,26 @@ pub mod __private {
     pub use crate::TwClasses;
     use crate::TwString;
 
-    /// Ends a `tw_fmt!`: joins `pieces` (literal text and parts, in order). In
-    /// debug builds, checks the parts against the literal
-    /// classes and each other by their runtime values (parts the compiler
-    /// couldn't see, like a `let` or a method call), and keeps the keys so a
-    /// composed `TwString` is checked too. `literal`: (class, key, reason);
-    /// `parts`: (label, classes, keys, argument index or `usize::MAX`).
+    /// Ends a `tw_fmt!` in release builds: joins `pieces` (literal text and
+    /// parts, in order).
+    pub fn concat(pieces: &[&str]) -> TwString {
+        TwString { classes: pieces.concat(), keys: Vec::new() }
+    }
+
+    /// Ends a `tw_fmt!` in debug builds: joins `pieces`, checks the parts
+    /// against the literal classes and each other by their runtime values
+    /// (parts the compiler couldn't see, like a `let` or a method call), and
+    /// keeps the keys so a composed `TwString` is checked too.
+    /// `literal`: (class, key, reason); `parts`: (label, classes, keys, source),
+    /// where placeholders with the same source (`{0} … {0}`) repeat it on purpose.
     #[track_caller]
     pub fn finish(pieces: &[&str], literal: &[(&str, u64, &str)], parts: &[(&str, &str, &[u64], usize)]) -> TwString {
-        let classes = pieces.concat();
-        if !cfg!(debug_assertions) {
-            return TwString { classes, keys: Vec::new() };
-        }
-        for (i, &(label, value, keys, arg)) in parts.iter().enumerate() {
+        for (i, &(label, value, keys, src)) in parts.iter().enumerate() {
             if let Some(&(class, _, reason)) = literal.iter().find(|l| keys.contains(&l.1)) {
                 panic!("tw_fmt!: `{class}` conflicts with a class in `{{{label}}}` (`{value}`): {reason}");
             }
-            for &(other, other_value, other_keys, other_arg) in &parts[i + 1..] {
-                // The same argument twice (`{0} … {0}`) repeats its classes on purpose.
-                if (arg == usize::MAX || arg != other_arg) && keys.iter().any(|k| other_keys.contains(k)) {
+            for &(other, other_value, other_keys, other_src) in &parts[i + 1..] {
+                if src != other_src && keys.iter().any(|k| other_keys.contains(k)) {
                     match value.split_whitespace().find(|c| other_value.split_whitespace().any(|o| o == *c)) {
                         Some(class) => panic!("tw_fmt!: `{{{label}}}` and `{{{other}}}` both contain `{class}`"),
                         None => panic!(
@@ -340,11 +336,11 @@ pub mod __private {
                 }
             }
         }
-        let mut all: Vec<u64> = literal.iter().map(|l| l.1).collect();
-        for (_, _, keys, _) in parts {
-            all.extend_from_slice(keys);
+        let mut keys: Vec<u64> = literal.iter().map(|l| l.1).collect();
+        for (_, _, k, _) in parts {
+            keys.extend_from_slice(k);
         }
-        TwString { classes, keys: all }
+        TwString { classes: pieces.concat(), keys }
     }
 
     /// Length of `parts` joined by single spaces, empty parts skipped.

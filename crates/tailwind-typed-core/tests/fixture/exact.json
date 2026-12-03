@@ -51824,5 +51824,89 @@
  ],
  "not-data-a.b:flex": [
   "&:not(*[data-a.b]){display}"
+ ],
+ "supports-a!b:flex": [
+  "@supports (a!b: var(--tw)){display}"
+ ],
+ "supports-a.b:flex": [
+  "@supports (a.b: var(--tw)){display}"
+ ],
+ "supports-a#b:flex": [
+  "@supports (a#b: var(--tw)){display}"
+ ],
+ "supports-a$b:flex": [
+  "@supports (a$b: var(--tw)){display}"
+ ],
+ "supports-a%b:flex": [
+  "@supports (a%b: var(--tw)){display}"
+ ],
+ "supports-a&b:flex": [
+  "@supports (a&b: var(--tw)){display}"
+ ],
+ "supports-a*b:flex": [
+  "@supports (a*b: var(--tw)){display}"
+ ],
+ "supports-a+b:flex": [
+  "@supports (a+b: var(--tw)){display}"
+ ],
+ "supports-a,b:flex": [
+  "@supports (a,b: var(--tw)){display}"
+ ],
+ "supports-a;b:flex": [
+  "@supports (a;b: var(--tw)){display}"
+ ],
+ "supports-a=b:flex": [
+  "@supports (a=b: var(--tw)){display}"
+ ],
+ "supports-a?b:flex": [
+  "@supports (a?b: var(--tw)){display}"
+ ],
+ "supports-a~b:flex": [
+  "@supports (a~b: var(--tw)){display}"
+ ],
+ "supports-a|b:flex": [
+  "@supports (a|b: var(--tw)){display}"
+ ],
+ "supports-a^b:flex": [
+  "@supports (a^b: var(--tw)){display}"
+ ],
+ "supports-a`b:flex": [
+  "@supports (a`b: var(--tw)){display}"
+ ],
+ "supports-a'b:flex": null,
+ "supports-a\"b:flex": null,
+ "supports-a\\b:flex": [
+  "@supports (a\\b: var(--tw)){display}"
+ ],
+ "supports-a<b:flex": [
+  "@supports (a<b: var(--tw)){display}"
+ ],
+ "supports-a>b:flex": [
+  "@supports (a>b: var(--tw)){display}"
+ ],
+ "supports-1a:flex": [
+  "@supports (1a: var(--tw)){display}"
+ ],
+ "supports--a:flex": [
+  "@supports (-a: var(--tw)){display}"
+ ],
+ "supports-a_b:flex": [
+  "@supports (a_b: var(--tw)){display}"
+ ],
+ "nth-a@b:flex": null,
+ "data-a!b:flex": [
+  "&[data-a!b]{display}"
+ ],
+ "aria-a!b:flex": [
+  "&[aria-a!b=\"true\"]{display}"
+ ],
+ "has-a@b:flex": null,
+ "not-a@b:flex": null,
+ "group-a@b:flex": null,
+ "data-a%b:flex": [
+  "&[data-a%b]{display}"
+ ],
+ "data-a$b:flex": [
+  "&[data-a$b]{display}"
  ]
 }

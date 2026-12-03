@@ -74,10 +74,15 @@ fn run() -> Result<bool, String> {
     }
 }
 
+/// `"<path>: <error>"`, for `map_err`.
+pub(crate) fn at<E: std::fmt::Display>(p: &Path) -> impl Fn(E) -> String + '_ {
+    move |e| format!("{}: {e}", p.display())
+}
+
 /// The absolute path, without Windows' `\\?\` prefix (which Node and error
 /// messages don't need).
 fn canonical(p: &Path) -> Result<PathBuf, String> {
-    let c = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
+    let c = p.canonicalize().map_err(at(p))?;
     let s = c.to_string_lossy();
     Ok(match s.strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
@@ -86,9 +91,8 @@ fn canonical(p: &Path) -> Result<PathBuf, String> {
 }
 
 /// The config as JSON.
-fn read_config(config: &Path) -> Result<serde_json::Value, String> {
-    serde_json::from_str(&std::fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?)
-        .map_err(|e| format!("{}: {e}", config.display()))
+pub(crate) fn read_config(config: &Path) -> Result<serde_json::Value, String> {
+    serde_json::from_str(&std::fs::read_to_string(config).map_err(at(config))?).map_err(at(config))
 }
 
 /// The manifest the config writes, if it exists.
@@ -96,9 +100,7 @@ fn load_manifest(config: &Path, root: &Path) -> Result<Option<tailwind_typed_cor
     let cfg = read_config(config)?;
     let path = root.join(cfg.get("manifest").and_then(|v| v.as_str()).unwrap_or("tw-manifest.json"));
     match std::fs::read_to_string(&path) {
-        Ok(json) => {
-            tailwind_typed_core::Manifest::from_json(&json).map(Some).map_err(|e| format!("{}: {e}", path.display()))
-        }
+        Ok(json) => tailwind_typed_core::Manifest::from_json(&json).map(Some).map_err(at(&path)),
         Err(_) => Ok(None),
     }
 }
@@ -254,7 +256,7 @@ fn fmt(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
         for (range, new) in list.iter().rev() {
             out.replace_range(range.clone(), new);
         }
-        std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(path, out).map_err(at(path))?;
         println!("sorted {} literal(s) in {}", list.len(), rel(root, path));
     }
     if skipped > 0 {
@@ -283,7 +285,7 @@ fn checked_classes(root: &Path) -> BTreeSet<String> {
                         // `{if full { "w-full" } else { "" }}`: branches the macro checks
                         for ph in &f.placeholders {
                             if let Ok(e) = syn::parse_str::<syn::Expr>(&ph.inner) {
-                                for lit in literals::tails(&e) {
+                                for lit in tailwind_typed_core::tails::literals(&e) {
                                     classes.extend(lit.value().split_whitespace().map(str::to_string));
                                 }
                             }
@@ -325,7 +327,7 @@ fn inline(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
         eprintln!("{} is stale; run `cargo tw inline`", rel(root, &out));
         return Ok(false);
     }
-    std::fs::write(&out, css).map_err(|e| format!("{}: {e}", out.display()))?;
+    std::fs::write(&out, css).map_err(at(&out))?;
     println!("wrote {} ({} classes)", rel(root, &out), classes.len());
     Ok(true)
 }
@@ -349,9 +351,11 @@ fn dead(config: &Path, root: &Path) -> Result<bool, String> {
             // unless it's a legacy class Tailwind doesn't know.
             if let Ok(lits) = literals::find(&src) {
                 for l in lits.iter().rev() {
-                    for class in literals::value(&src[l.start..l.end]).unwrap_or_default().split_whitespace() {
-                        if in_tw.contains(class) {
-                            unused.remove(class);
+                    if !in_tw.is_empty() {
+                        for class in literals::value(&src[l.start..l.end]).unwrap_or_default().split_whitespace() {
+                            if in_tw.contains(class) {
+                                unused.remove(class);
+                            }
                         }
                     }
                     src.replace_range(l.start..l.end, &" ".repeat(l.end - l.start));
@@ -474,21 +478,22 @@ fn migrate(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
         for (range, new) in edits.iter().rev() {
             out.replace_range(range.clone(), new);
         }
-        if !imports_tw(&src) {
-            let at = after_inner_attributes(&out);
+        // Inner attributes come before every edit, so the offset holds in `out`.
+        if let Some(at) = tw_import_at(&src) {
             out.insert_str(at, "use tailwind_typed::tw;\n");
         }
-        std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(&path, out).map_err(at(&path))?;
         println!("wrapped {} class string(s) in {}", edits.len(), rel(root, &path));
     }
     eprintln!("{wrapped} class string(s) {}, {left} left as is", if check { "can be wrapped" } else { "wrapped" });
     Ok(!(check && wrapped > 0))
 }
 
-/// Whether `src` already brings `tw` into scope from tailwind_typed (`use
-/// tailwind_typed::tw;`, `use tailwind_typed::{tw, Tw}`, a glob).
-fn imports_tw(src: &str) -> bool {
-    let Ok(file) = syn::parse_file(src) else { return true };
+/// Where `use tailwind_typed::tw;` goes in `src` (the line after its inner
+/// attributes and `//!` docs), or `None` if `src` already brings `tw` into
+/// scope (`use tailwind_typed::tw;`, `{tw, Tw}`, a glob) or doesn't parse.
+fn tw_import_at(src: &str) -> Option<usize> {
+    use syn::spanned::Spanned;
     fn names_tw(t: &syn::UseTree, under: bool) -> bool {
         match t {
             syn::UseTree::Path(p) => names_tw(&p.tree, under || p.ident == "tailwind_typed"),
@@ -498,15 +503,14 @@ fn imports_tw(src: &str) -> bool {
             syn::UseTree::Group(g) => g.items.iter().any(|i| names_tw(i, under)),
         }
     }
-    file.items.iter().any(|i| matches!(i, syn::Item::Use(u) if names_tw(&u.tree, false)))
-}
-
-/// Byte offset of the line after the file's inner attributes and doc comments
-/// (`//!`, `#![…]`), where a `use` can go.
-fn after_inner_attributes(src: &str) -> usize {
-    use syn::spanned::Spanned;
-    let Ok(file) = syn::parse_file(src) else { return 0 };
+    let file = syn::parse_file(src).ok()?;
+    if file.items.iter().any(|i| matches!(i, syn::Item::Use(u) if names_tw(&u.tree, false))) {
+        return None;
+    }
     let end = file.attrs.iter().map(|a| a.span().byte_range().end).max().unwrap_or(0);
+    if end == 0 {
+        return Some(0);
+    }
     // `parse_file` strips a BOM and a shebang line: its offsets start after them.
     let mut offset = if src.starts_with('\u{feff}') { 3 } else { 0 };
     let rest = &src[offset..];
@@ -514,10 +518,7 @@ fn after_inner_attributes(src: &str) -> usize {
         offset += rest.find('\n').unwrap_or(rest.len());
     }
     let end = (end + offset).min(src.len());
-    if end == 0 {
-        return 0;
-    }
-    src[end..].find('\n').map_or(src.len(), |n| end + n + 1)
+    Some(src[end..].find('\n').map_or(src.len(), |n| end + n + 1))
 }
 
 // ---------------------------------------------------------------------------
@@ -558,13 +559,13 @@ fn init(config: Option<PathBuf>, flags: &[&str]) -> Result<bool, String> {
         }
     };
     let input = canonical(&input)?;
-    let input = input.strip_prefix(&dir).unwrap_or(&input).to_string_lossy().replace('\\', "/");
+    let input = rel(&dir, &input).replace('\\', "/");
     let cfg = format!(
         "{{\n  \"tailwind_version\": {},\n  \"input\": {},\n  \"legacy\": [],\n  \"bans\": {{ \"variants\": {{}}, \"utilities\": {{}} }}\n}}\n",
         serde_json::Value::from(generator::pinned_version()),
         serde_json::Value::from(input)
     );
-    std::fs::write(&config, cfg).map_err(|e| format!("{}: {e}", config.display()))?;
+    std::fs::write(&config, cfg).map_err(at(&config))?;
     println!("wrote {}", config.display());
     let config = canonical(&config)?;
     if !generator::run(&config, &[])? {
@@ -598,23 +599,21 @@ fn check_all(config: &Path, root: &Path) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{after_inner_attributes, imports_tw, runs};
+    use super::{runs, tw_import_at};
 
     #[test]
     fn finds_tw_imports() {
-        assert!(imports_tw("use tailwind_typed::tw;"));
-        assert!(imports_tw("use tailwind_typed::{tw_fmt, tw, Tw};"));
-        assert!(imports_tw("use tailwind_typed::*;"));
-        assert!(!imports_tw("use tailwind_typed::{tw_fmt, Tw};"));
-        assert!(!imports_tw("use other::tw;"));
+        assert_eq!(tw_import_at("use tailwind_typed::tw;"), None);
+        assert_eq!(tw_import_at("use tailwind_typed::{tw_fmt, tw, Tw};"), None);
+        assert_eq!(tw_import_at("use tailwind_typed::*;"), None);
+        assert_eq!(tw_import_at("use tailwind_typed::{tw_fmt, Tw};"), Some(0));
+        assert_eq!(tw_import_at("use other::tw;"), Some(0));
     }
 
     #[test]
     fn use_goes_after_inner_attributes() {
         let src = "//! Docs.\n//! More.\n#![allow(x, y = \"]\")]\n\nuse a::b;\n";
-        let at = after_inner_attributes(src);
-        assert!(src[at..].starts_with("\nuse a::b;") || src[at..].starts_with("use a::b;"), "{:?}", &src[at..]);
-        assert_eq!(after_inner_attributes("fn main() {}"), 0);
+        assert_eq!(&src[tw_import_at(src).unwrap()..], "\nuse a::b;\n");
     }
 
     #[test]
