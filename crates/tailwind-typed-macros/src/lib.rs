@@ -20,14 +20,7 @@ const MANIFEST_ENV: &str = "TAILWIND_TYPED_MANIFEST";
 /// `tailwind-typed` crate.
 #[proc_macro]
 pub fn tw(input: TokenStream) -> TokenStream {
-    let parser = |stream: syn::parse::ParseStream| -> syn::Result<LitStr> {
-        let lit = stream.parse()?;
-        if !stream.is_empty() {
-            stream.parse::<Token![,]>()?;
-        }
-        Ok(lit)
-    };
-    let lit = match syn::parse::Parser::parse(parser, input) {
+    let lit = match syn::parse::Parser::parse(tw_literal, input) {
         Ok(l) => l,
         Err(e) => {
             return syn::Error::new(e.span(), "tw! takes one string literal: tw!(\"flex gap-2\")")
@@ -44,6 +37,15 @@ pub fn tw(input: TokenStream) -> TokenStream {
         Ok(value) => quote!({ #track #value }).into(),
         Err(errors) => quote!({ #errors ::tailwind_typed::Tw::__new("", &[]) }).into(),
     }
+}
+
+/// `tw!`'s argument: one string literal, optionally followed by a comma.
+fn tw_literal(stream: syn::parse::ParseStream) -> syn::Result<LitStr> {
+    let lit = stream.parse()?;
+    if !stream.is_empty() {
+        stream.parse::<Token![,]>()?;
+    }
+    Ok(lit)
 }
 
 /// The `Tw` expression for a `tw!`/`#[tw]` literal: `Tw::__new("classes", &[keys])`,
@@ -382,7 +384,7 @@ fn tails(m: &Manifest, e: &mut Expr, errors: &mut proc_macro2::TokenStream, inli
         }
         Expr::Macro(mac) if mac.mac.path.segments.last().is_some_and(|s| s.ident == "tw") => {
             // Checked (and reported) by its own expansion; only its keys are needed here.
-            if let Ok(s) = mac.mac.parse_body::<LitStr>() {
+            if let Ok(s) = mac.mac.parse_body_with(tw_literal) {
                 let value = s.value();
                 if parse_format(&value).is_ok_and(|f| f.placeholders.is_empty()) {
                     let c = check_classes(m, &value);
@@ -764,9 +766,12 @@ impl std::ops::Deref for Loaded {
 
 /// The manifest, parsed once per compiler process and re-read if it changed.
 /// A manifest whose inputs changed since it was generated is an error: its
-/// answers may be wrong; it is reported once per crate (at the first call),
-/// and later calls check against it, so a crate doesn't get one identical
-/// error per call. Errors are reported at `at`.
+/// answers may be wrong. In a compiler run it is reported once per crate (at
+/// the first call), and later calls check against it, so a crate doesn't get
+/// one identical error per call. Elsewhere (rust-analyzer's macro server,
+/// which lives on and expands calls again as they are edited) every call
+/// reports it, or the error would vanish while the manifest is still stale.
+/// Errors are reported at `at`.
 fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream> {
     /// The manifest, where and when it was read, and its inputs' mtimes when
     /// they were last hashed (a long-lived rust-analyzer process sees input
@@ -808,7 +813,7 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
         }
         let krate = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default()
             + &std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
-        if !c.stale.is_empty() && c.stale_reported.insert(krate) {
+        if !c.stale.is_empty() && (c.stale_reported.insert(krate) || !one_compile_per_process()) {
             return Err(format!(
                 "{} is stale: {} changed since it was generated; regenerate it with `cargo tw manifest` \
                  (other tw! errors in this build may be outdated)",
@@ -819,6 +824,18 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
         Ok(Loaded { path, manifest: c.manifest.clone() })
     };
     load().map_err(|e| syn::Error::new_spanned(at, e).to_compile_error())
+}
+
+/// Whether this process compiles one crate and exits (`rustc`, `rustdoc`,
+/// clippy), so "once per process" means "once per build". Anything else is
+/// treated as long-lived.
+fn one_compile_per_process() -> bool {
+    static ONE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ONE.get_or_init(|| {
+        let exe = std::env::current_exe().ok();
+        let name = exe.as_deref().and_then(|p| p.file_stem()).and_then(|n| n.to_str()).unwrap_or_default();
+        matches!(name, "rustc" | "rustdoc" | "clippy-driver")
+    })
 }
 
 /// `$TAILWIND_TYPED_MANIFEST` (relative to the crate being compiled), else the

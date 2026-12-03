@@ -177,8 +177,9 @@ also records a hash of every project file it was derived from (the input CSS and
 plugins, the legacy CSS) and the config fields it was generated from (not `lint` or `inline`). When one of them changes, the macro fails with
 `` tw-manifest.json is stale: app/tailwind.css changed since it was generated; regenerate it with `cargo tw manifest` ``
 instead of answering from outdated facts, and cargo rebuilds the crates that use the macros when
-those files change. The error is reported once per crate, at its first macro call; the other calls
-are still checked against the stale manifest, so their errors may be outdated until you regenerate.
+those files change. In a build the error is reported once per crate, at its first macro call; the
+other calls are still checked against the stale manifest, so their errors may be outdated until you
+regenerate. rust-analyzer shows it at every call.
 
 `tests/exact.rs` compares the macro's answers against real Tailwind for 21,408 utilities (the class
 strings of a real app, anonymized, plus every root × value shape, including roots new in 4.3) and
@@ -263,18 +264,23 @@ string literals in `tw_fmt!` argument branches count as class literals.
   together with `@source not` for the `.rs` files makes Tailwind generate exactly the checked
   classes, and nothing for words in legacy class strings (no new emission hazards). The trade-off:
   the file must be regenerated whenever a literal changes (`cargo tw inline --check` in CI), and
-  classes passed through `unchecked(…)` are no longer generated.
+  classes passed through `unchecked(…)` are no longer generated. A class with a brace
+  (`content-['{}']`) can't be used with it: Tailwind expands braces in `@source inline(…)`, so
+  `cargo tw inline` reports such a class as an error.
 - **lint** finds the string literals of an element's (`div { … }`) `class:` value: the string right
   after `class:`, and those in the branches of a conditional
   (`class: if full { "w-full" } else { "w-4" }`, `match`, `.then_some("…")`). A value that is a macro
-  call (`tw!`, `tw_fmt!`, `format!`) is not reported. A component's `class`
+  call (`tw!`, `tw_fmt!`, `format!`) is not reported, nor is an empty string. A component's `class`
   prop (`Card { class: "…" }`) may take a plain string, so it is left out. `class: "{x} p-2"` (rsx formatting)
   counts too: move it to `tw_fmt!`.
 - **migrate** rewrites `class: "flex p-2"` to `class: tw!("flex p-2")` and adds `use tailwind_typed::tw;`
   where missing. Strings that fail the check (legacy classes, typos) or use rsx formatting are listed
   and left alone. In a conditional value every branch string is wrapped
   (`if full { tw!("w-full") } else { tw!("") }`) or none is: wrapping only some would give the
-  branches different types. Run `cargo tw fmt` afterwards to sort them.
+  branches different types, so a value with a branch that is not a string
+  (`else { props.class.as_str() }`) is left alone too. So are the `class:` attributes of an element
+  that has several, which rsx only merges as plain strings: combine them in one `tw_fmt!`.
+  Run `cargo tw fmt` afterwards to sort them.
 - **dead** is a candidate list, not a deletion list. Classes inside `tw!` literals don't count as
   uses (those are Tailwind's), except legacy classes allowed by `allow_legacy_classes`. Classes
   assembled at runtime (`format!`, derive macros that build class names from a prefix) are reported
