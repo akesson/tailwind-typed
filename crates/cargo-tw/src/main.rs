@@ -237,14 +237,26 @@ fn load_manifest(config: &Path, root: &Path) -> Result<Option<tailwind_typed_cor
 fn find_config() -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     cwd.ancestors()
-        .map(|d| d.join("tailwind-typed.json"))
+        .map(|d| d.join(CONFIG_FILE))
         .find(|p| p.is_file())
         .ok_or_else(|| format!("no tailwind-typed.json in {} or its parents (pass --config)", cwd.display()))
 }
 
-/// Source files under `root` with one of `exts`, honoring .gitignore.
+/// The config's default file name.
+const CONFIG_FILE: &str = "tailwind-typed.json";
+
+/// Source files of the project at `root` with one of `exts`, honoring
+/// .gitignore. A subdirectory with a `tailwind-typed.json` of its own is
+/// another project (an app with its own Tailwind input and manifest, whose
+/// crates the macro checks against that manifest): its files are left to it.
 fn sources(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
+    files_under(root, exts, false)
+}
+
+/// [`sources`], or with `nested`, also the files of the projects inside.
+fn files_under(root: &Path, exts: &[&str], nested: bool) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = ignore::WalkBuilder::new(root)
+        .filter_entry(move |e| nested || e.depth() == 0 || !e.path().join(CONFIG_FILE).is_file())
         .build()
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
@@ -481,7 +493,8 @@ fn dead(config: &Path, root: &Path) -> Result<bool, String> {
     // Legacy classes the manifest lets tw! literals use (`allow_legacy_classes`).
     let in_tw: std::collections::HashSet<String> =
         load_manifest(config, root)?.map(|m| m.legacy_classes.into_iter().collect()).unwrap_or_default();
-    for path in sources(root, &["rs", "html", "js", "mjs", "ts", "jsx", "tsx"]) {
+    // Anywhere under the root, nested projects included: a use is a use.
+    for path in files_under(root, &["rs", "html", "js", "mjs", "ts", "jsx", "tsx"], true) {
         let Ok(mut src) = std::fs::read_to_string(&path) else { continue };
         if path.extension().is_some_and(|e| e == "rs")
             && (src.contains("tw!") || src.contains("tw_fmt!") || src.contains("#[tw("))
@@ -713,7 +726,7 @@ fn tw_import_at(src: &str) -> Option<(usize, &'static str)> {
 /// generates the manifest.
 fn init(config: Option<PathBuf>, input: Option<PathBuf>) -> Result<bool, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let config = config.unwrap_or_else(|| cwd.join("tailwind-typed.json"));
+    let config = config.unwrap_or_else(|| cwd.join(CONFIG_FILE));
     if config.exists() {
         return Err(format!("{} already exists", config.display()));
     }
@@ -857,6 +870,26 @@ fn check_all(config: &Path, root: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::{compare_versions, locked_versions, parse_args, runs, tw_import_at, wrappable, Args, Cli, Versions};
+
+    #[test]
+    fn a_nested_config_is_another_project() {
+        let root = std::env::temp_dir().join(format!("cargo-tw-nested-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["src", "app/src"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("lib.rs"), "").unwrap();
+        }
+        std::fs::write(root.join(super::CONFIG_FILE), "{}").unwrap();
+        std::fs::write(root.join("app").join(super::CONFIG_FILE), "{}").unwrap();
+        let names = |files: Vec<std::path::PathBuf>| -> Vec<String> {
+            files.iter().map(|p| super::rel(&root, p).replace('\\', "/")).collect()
+        };
+        assert_eq!(names(super::sources(&root, &["rs"])), ["src/lib.rs"]);
+        assert_eq!(names(super::files_under(&root, &["rs"], true)), ["app/src/lib.rs", "src/lib.rs"]);
+        // the nested project, run from its own directory, has its files
+        assert_eq!(names(super::sources(&root.join("app"), &["rs"])), ["app/src/lib.rs"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn reads_versions_from_a_lockfile() {
