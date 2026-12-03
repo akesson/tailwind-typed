@@ -17,8 +17,7 @@
 //! - `tw!("…")` checks a literal and expands to a [`Tw`] constant.
 //! - `#[derive(TwVariant)]` checks one literal per enum variant; `size.tw()`
 //!   returns the variant's [`Tw`].
-//! - `tw_fmt!("…")` checks its literal classes and expands to `format!(…)`, a
-//!   `String`. Every `{…}` must be a checked class list ([`TwClasses`]): a
+//! - `tw_fmt!("…")` checks its literal classes and expands to a `String`. Every `{…}` must be a checked class list ([`TwClasses`]): a
 //!   [`Tw`], a `TwVariant` enum, an `Option` of those, or [`unchecked`] for a
 //!   string built elsewhere. Conflicts between the parts are compile errors too.
 //!
@@ -34,7 +33,7 @@
 //! - hard-codes a hex color that a token already holds (`bg-[#caedd5]`).
 //!
 //! Everything it knows comes from `tw-manifest.json`, generated from the
-//! pinned Tailwind's design system by `generator/tw-manifest.mjs`. The macro
+//! pinned Tailwind's design system by `cargo tw manifest`. The macro
 //! looks for that file in the compiling crate's directory and its parents,
 //! or at `$TAILWIND_TYPED_MANIFEST`.
 
@@ -152,13 +151,6 @@ pub fn unchecked(classes: &str) -> Unchecked<'_> {
     Unchecked(classes)
 }
 
-impl Unchecked<'_> {
-    #[doc(hidden)]
-    pub const fn __tw_keys(&self) -> &'static [u64] {
-        &[]
-    }
-}
-
 impl TwClasses for Unchecked<'_> {
     fn tw_str(&self) -> &str {
         self.0
@@ -177,7 +169,15 @@ impl dioxus_core::IntoAttributeValue for Tw {
 pub mod __private {
     pub use crate::TwClasses;
 
-    pub const fn contains(keys: &[u64], key: u64) -> bool {
+    /// A type's alternatives, `&[]` when the type doesn't determine them.
+    pub const fn alts(a: Option<&'static [&'static [u64]]>) -> &'static [&'static [u64]] {
+        match a {
+            Some(a) => a,
+            None => &[],
+        }
+    }
+
+    const fn contains(keys: &[u64], key: u64) -> bool {
         let mut i = 0;
         while i < keys.len() {
             if keys[i] == key {
@@ -188,49 +188,27 @@ pub mod __private {
         false
     }
 
-    pub const fn intersects(a: &[u64], b: &[u64]) -> bool {
+    /// Index of the first of `keys` that some alternative contains.
+    pub const fn first_hit(alts: &[&[u64]], keys: &[u64]) -> Option<usize> {
+        let mut k = 0;
+        while k < keys.len() {
+            let mut a = 0;
+            while a < alts.len() {
+                if contains(alts[a], keys[k]) {
+                    return Some(k);
+                }
+                a += 1;
+            }
+            k += 1;
+        }
+        None
+    }
+
+    /// Can a value of one part conflict with a value of the other?
+    pub const fn intersect(a: &[&[u64]], b: &[&[u64]]) -> bool {
         let mut i = 0;
         while i < a.len() {
-            if contains(b, a[i]) {
-                return true;
-            }
-            i += 1;
-        }
-        false
-    }
-
-    /// Does any value of the type contain `key`?
-    pub const fn alts_contain(alts: Option<&[&[u64]]>, key: u64) -> bool {
-        let Some(alts) = alts else { return false };
-        let mut i = 0;
-        while i < alts.len() {
-            if contains(alts[i], key) {
-                return true;
-            }
-            i += 1;
-        }
-        false
-    }
-
-    /// Can a value of the type conflict with `keys`?
-    pub const fn alts_intersect(alts: Option<&[&[u64]]>, keys: &[u64]) -> bool {
-        let Some(alts) = alts else { return false };
-        let mut i = 0;
-        while i < alts.len() {
-            if intersects(alts[i], keys) {
-                return true;
-            }
-            i += 1;
-        }
-        false
-    }
-
-    /// Can values of the two types conflict?
-    pub const fn alts_alts_intersect(a: Option<&[&[u64]]>, b: Option<&[&[u64]]>) -> bool {
-        let Some(a) = a else { return false };
-        let mut i = 0;
-        while i < a.len() {
-            if alts_intersect(b, a[i]) {
+            if first_hit(b, a[i]).is_some() {
                 return true;
             }
             i += 1;

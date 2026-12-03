@@ -1,7 +1,7 @@
 //! `cargo tw`: project tools for tailwind-typed.
 //!
 //!   cargo tw manifest [--check] [--report]  generate / verify tw-manifest.json (needs Node)
-//!   cargo tw fmt [--check]                  sort classes in tw!/tw_fmt!/#[tw] literals (needs Node)
+//!   cargo tw fmt [--check]                  sort classes in `tw!`/`tw_fmt!`/`#[tw]` literals (needs Node)
 //!   cargo tw inline [--check]               write @source inline(…) with every checked class
 //!   cargo tw dead                           legacy CSS classes no source mentions (needs Node)
 //!
@@ -12,11 +12,12 @@
 mod generator;
 mod literals;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cargo tw <manifest [--check] [--report] | fmt [--check] | inline [--check] | dead> [--config <path>]";
+const USAGE: &str =
+    "usage: cargo tw <manifest [--check] [--report] | fmt [--check] | inline [--check] | dead> [--config <path>]";
 
 fn main() -> ExitCode {
     match run() {
@@ -35,13 +36,12 @@ fn run() -> Result<bool, String> {
     if args.first().is_some_and(|a| a == "tw") {
         args.remove(0);
     }
-    let mut config = None;
-    if let Some(i) = args.iter().position(|a| a == "--config") {
-        config = Some(PathBuf::from(args.get(i + 1).ok_or(USAGE)?));
-        args.drain(i..i + 2);
-    }
-    let config = match config {
-        Some(c) => c,
+    let config = match args.iter().position(|a| a == "--config") {
+        Some(i) => {
+            let c = PathBuf::from(args.get(i + 1).ok_or(USAGE)?);
+            args.drain(i..i + 2);
+            c
+        }
         None => find_config()?,
     };
     let config = config.canonicalize().map_err(|e| format!("{}: {e}", config.display()))?;
@@ -106,120 +106,140 @@ fn line_of(src: &str, byte: usize) -> usize {
 
 // ---------------------------------------------------------------------------
 
-/// Sorts each run of classes between placeholders into Tailwind's order.
-/// Literals spanning several lines, or with escapes, are left alone.
-fn fmt(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
-    struct Edit {
-        file: usize,
-        start: usize,
-        end: usize,
-        open: String,
-        close: String,
-        tokens: Vec<String>,
-        runs: Vec<(usize, usize)>, // token index ranges of class runs
+/// The literal's text as runs of classes between `tw_fmt!` placeholders, with
+/// each placeholder's source text. `None` if it can't be edited as written
+/// (escape sequences, or a format string the macro would reject anyway).
+fn runs(content: &str, format: bool) -> Option<(Vec<&str>, Vec<&str>)> {
+    if content.contains('\\') {
+        return None;
     }
+    if !format {
+        return Some((vec![content], vec![]));
+    }
+    let f = tailwind_typed_core::format::parse_format(content).ok()?;
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for ph in &f.placeholders {
+        runs.push(&content[at..ph.start]);
+        at = ph.end;
+    }
+    runs.push(&content[at..]);
+    Some((runs, f.placeholders.iter().map(|ph| &content[ph.start..ph.end]).collect()))
+}
+
+/// `run` with its classes replaced, in order, by `sorted`; whitespace kept.
+fn put_back(run: &str, sorted: &[String]) -> String {
+    let mut out = String::with_capacity(run.len());
+    let mut at = 0;
+    for ((start, class), new) in tailwind_typed_core::tokenize(run).into_iter().zip(sorted) {
+        out.push_str(&run[at..start]);
+        out.push_str(new);
+        at = start + class.len();
+    }
+    out.push_str(&run[at..]);
+    out
+}
+
+/// Sorts each run of classes between placeholders into Tailwind's order,
+/// keeping the literal's whitespace and line breaks.
+fn fmt(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
     let files = literal_files(root);
-    let mut edits = Vec::new();
+    // (file, literal, content range, runs, placeholders) for every editable literal
+    let mut found = Vec::new();
     let mut skipped = 0;
     for (fi, (_, src, lits)) in files.iter().enumerate() {
         for l in lits {
-            let token = &src[l.start..l.end];
-            let (open, content, close) = literals::split_delimiters(token);
-            let toks = literals::tokens(content, l.format);
-            let escaped = !open.starts_with('r') && toks.iter().any(|t| !literals::is_placeholder(t) && t.contains('\\'));
-            if content.contains('\n') || escaped {
-                skipped += 1;
-                continue;
-            }
-            let mut runs = Vec::new();
-            let mut i = 0;
-            while i < toks.len() {
-                if literals::is_placeholder(toks[i]) {
-                    i += 1;
-                    continue;
+            let (open, content, close) = literals::split_delimiters(&src[l.start..l.end]);
+            match runs(content, l.format) {
+                Some((runs, placeholders)) => {
+                    found.push((fi, l.start + open.len()..l.end - close.len(), runs, placeholders))
                 }
-                let s = i;
-                while i < toks.len() && !literals::is_placeholder(toks[i]) {
-                    i += 1;
-                }
-                runs.push((s, i));
+                None => skipped += 1,
             }
-            edits.push(Edit {
-                file: fi,
-                start: l.start,
-                end: l.end,
-                open: open.into(),
-                close: close.into(),
-                tokens: toks.iter().map(|t| t.to_string()).collect(),
-                runs,
-            });
         }
     }
-    let lists: Vec<Vec<&str>> =
-        edits.iter().flat_map(|e| e.runs.iter().map(|&(s, t)| e.tokens[s..t].iter().map(String::as_str).collect())).collect();
-    let sorted: Vec<Vec<String>> = if lists.is_empty() {
-        vec![]
+    let lists: Vec<Vec<&str>> = found
+        .iter()
+        .flat_map(|(_, _, runs, _)| {
+            runs.iter().map(|r| tailwind_typed_core::tokenize(r).into_iter().map(|(_, c)| c).collect())
+        })
+        .collect();
+    let mut sorted = if lists.is_empty() {
+        Vec::new()
     } else {
-        serde_json::from_str(&generator::query(config, "--order", &serde_json::to_string(&lists).unwrap())?)
-            .map_err(|e| format!("unexpected --order output: {e}"))?
-    };
-    let mut sorted = sorted.into_iter();
-    let mut changes: BTreeMap<usize, Vec<(usize, usize, String)>> = BTreeMap::new();
-    for e in &mut edits {
-        for &(s, t) in &e.runs {
-            let run = sorted.next().ok_or("--order returned too few lists")?;
-            e.tokens.splice(s..t, run);
+        serde_json::from_str::<Vec<Vec<String>>>(&generator::query(
+            config,
+            "--order",
+            &serde_json::to_string(&lists).unwrap(),
+        )?)
+        .map_err(|e| format!("unexpected --order output: {e}"))?
+    }
+    .into_iter();
+
+    // Per file: (content range, new content), in source order.
+    let mut changes: Vec<Vec<(std::ops::Range<usize>, String)>> = vec![Vec::new(); files.len()];
+    for (fi, range, runs, placeholders) in found {
+        let mut new = String::new();
+        for (i, run) in runs.iter().enumerate() {
+            new.push_str(&put_back(run, &sorted.next().ok_or("--order returned too few lists")?));
+            new.push_str(placeholders.get(i).copied().unwrap_or(""));
         }
-        let new = format!("{}{}{}", e.open, e.tokens.join(" "), e.close);
-        if new != files[e.file].1[e.start..e.end] {
-            changes.entry(e.file).or_default().push((e.start, e.end, new));
+        if new != files[fi].1[range.clone()] {
+            changes[fi].push((range, new));
         }
     }
-    let mut unsorted = 0;
-    for (fi, mut list) in changes {
-        let (path, src, _) = &files[fi];
+    let mut changed = 0;
+    for ((path, src, _), list) in files.iter().zip(changes) {
+        if list.is_empty() {
+            continue;
+        }
+        changed += list.len();
         if check {
-            for (start, _, new) in &list {
-                eprintln!("{}:{}: not in Tailwind order; expected {new}", rel(root, path), line_of(src, *start));
-                unsorted += 1;
+            for (range, new) in &list {
+                eprintln!(
+                    "{}:{}: not in Tailwind order; expected \"{new}\"",
+                    rel(root, path),
+                    line_of(src, range.start)
+                );
             }
             continue;
         }
         let mut out = src.clone();
-        list.sort_by_key(|c| std::cmp::Reverse(c.0));
-        for (start, end, new) in &list {
-            out.replace_range(*start..*end, new);
+        for (range, new) in list.iter().rev() {
+            out.replace_range(range.clone(), new);
         }
         std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))?;
         println!("sorted {} literal(s) in {}", list.len(), rel(root, path));
-        unsorted += list.len();
     }
     if skipped > 0 {
-        eprintln!("left {skipped} multi-line or escaped literal(s) as written");
+        eprintln!("left {skipped} literal(s) with escape sequences as written");
     }
-    if check && unsorted > 0 {
-        eprintln!("{unsorted} literal(s) not sorted; run `cargo tw fmt`");
-        return Ok(false);
-    }
-    if unsorted == 0 {
+    if changed == 0 {
         println!("all class literals are in Tailwind order");
+    } else if check {
+        eprintln!("{changed} literal(s) not sorted; run `cargo tw fmt`");
+        return Ok(false);
     }
     Ok(true)
 }
 
 // ---------------------------------------------------------------------------
 
-/// Every class written in a tw!/tw_fmt!/#[tw] literal.
+/// Every class written in a `tw!`/`tw_fmt!`/`#[tw]` literal: what the macros check.
 fn checked_classes(root: &Path) -> BTreeSet<String> {
     let mut classes = BTreeSet::new();
     for (_, src, lits) in literal_files(root) {
         for l in lits {
             let Some(value) = literals::value(&src[l.start..l.end]) else { continue };
-            for t in literals::tokens(&value, l.format) {
-                if !(l.format && literals::is_placeholder(t)) {
-                    classes.insert(t.to_string());
+            let checked = if l.format {
+                match tailwind_typed_core::format::parse_format(&value) {
+                    Ok(f) => f.checked,
+                    Err(_) => continue, // the macro rejects it
                 }
-            }
+            } else {
+                value
+            };
+            classes.extend(checked.split_whitespace().map(str::to_string));
         }
     }
     classes
@@ -242,18 +262,15 @@ fn inline(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
     let css = format!(
         "/* Generated by `cargo tw inline` from the tw!/tw_fmt!/#[tw] literals; do not edit. */\n@source inline(\"{list}\");\n"
     );
-    let current = std::fs::read_to_string(&out).unwrap_or_default();
-    if check {
-        if current != css {
-            eprintln!("{} is stale; run `cargo tw inline`", rel(root, &out));
-            return Ok(false);
-        }
+    if std::fs::read_to_string(&out).is_ok_and(|current| current == css) {
         println!("{} is up to date ({} classes)", rel(root, &out), classes.len());
         return Ok(true);
     }
-    if current != css {
-        std::fs::write(&out, css).map_err(|e| format!("{}: {e}", out.display()))?;
+    if check {
+        eprintln!("{} is stale; run `cargo tw inline`", rel(root, &out));
+        return Ok(false);
     }
+    std::fs::write(&out, css).map_err(|e| format!("{}: {e}", out.display()))?;
     println!("wrote {} ({} classes)", rel(root, &out), classes.len());
     Ok(true)
 }
@@ -264,10 +281,12 @@ fn inline(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
 fn dead(config: &Path, root: &Path) -> Result<bool, String> {
     let legacy: Vec<String> = serde_json::from_str(&generator::query(config, "--legacy-classes", "")?)
         .map_err(|e| format!("unexpected --legacy-classes output: {e}"))?;
-    let mut words = BTreeSet::new();
+    let mut unused: std::collections::HashSet<&str> = legacy.iter().map(String::as_str).collect();
     for path in sources(root, &["rs", "html", "js", "mjs", "ts", "jsx", "tsx"]) {
         let Ok(mut src) = std::fs::read_to_string(&path) else { continue };
-        if path.extension().is_some_and(|e| e == "rs") {
+        if path.extension().is_some_and(|e| e == "rs")
+            && (src.contains("tw!") || src.contains("tw_fmt!") || src.contains("#[tw("))
+        {
             // Inside tw! literals a class is a Tailwind use, not a legacy one.
             if let Ok(lits) = literals::find(&src) {
                 for l in lits.iter().rev() {
@@ -276,12 +295,13 @@ fn dead(config: &Path, root: &Path) -> Result<bool, String> {
             }
         }
         for w in src.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
-            if !w.is_empty() {
-                words.insert(w.to_string());
-            }
+            unused.remove(w);
+        }
+        if unused.is_empty() {
+            break;
         }
     }
-    let unused: Vec<&String> = legacy.iter().filter(|c| !words.contains(c.as_str())).collect();
+    let unused: Vec<&String> = legacy.iter().filter(|c| unused.contains(c.as_str())).collect();
     for c in &unused {
         println!("{c}");
     }

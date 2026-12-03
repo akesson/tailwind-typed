@@ -1,9 +1,12 @@
 //! The checker behind `tailwind_typed::tw!`, usable without the proc macro
-//! (tests, a future `cargo tw`).
+//! (tests, `cargo tw`).
 
-pub mod check;
-pub mod datatype;
-pub mod manifest;
+mod check;
+mod datatype;
+pub mod format;
+mod manifest;
 
-pub use check::{check, class_keys, resolve, ClassKey, Diagnostic, Props};
-pub use manifest::Manifest;
+pub use check::{
+    check, check_classes, conflict_reason, fnv1a, resolve, tokenize, Checked, ClassKey, Diagnostic, Props,
+};
+pub use manifest::{Manifest, MANIFEST_VERSION};

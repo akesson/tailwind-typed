@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+tailwind-typed-core.workspace = true
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 syn.workspace = true
 serde_json.workspace = true

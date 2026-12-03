@@ -35,7 +35,7 @@ const resolvePath = (p) => path.resolve(configDir, p.replace(/^~(?=\/)/, process
 const twVersion = JSON.parse(fs.readFileSync(require.resolve('tailwindcss/package.json'), 'utf8')).version
 if (config.tailwind_version && config.tailwind_version !== twVersion) {
   fail(`config pins tailwind ${config.tailwind_version} but the generator has tailwindcss@${twVersion}; ` +
-    `change generator/package.json to match the binary your build uses`)
+    `use the tailwind-typed release that pins the Tailwind version your build uses`)
 }
 
 const inputPath = resolvePath(config.input)
@@ -78,11 +78,13 @@ function decls(candidate) {
 }
 
 const ok = (c) => ds.candidatesToCss([c])[0] != null
+const functionalRoots = ds.utilities.keys('functional')
 const propSets = []
 const propSetIndex = new Map()
+const keysOf = (ds_) => [...new Set(ds_.map((d) => d.key))].sort()
 function intern(ds_) {
   if (!ds_) return null
-  const keys = [...new Set(ds_.map((d) => d.key))].sort()
+  const keys = keysOf(ds_)
   const id = keys.join('\n')
   if (!propSetIndex.has(id)) { propSetIndex.set(id, propSets.length); propSets.push(keys) }
   return propSetIndex.get(id)
@@ -92,7 +94,7 @@ const props = (candidate) => intern(decls(candidate))
 if (flags.has('--resolve')) {
   const lines = fs.readFileSync(0, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean)
   const out = {}
-  for (const c of lines) { const d = decls(c); out[c] = d ? [...new Set(d.map((x) => x.key))].sort() : null }
+  for (const c of lines) { const d = decls(c); out[c] = d ? keysOf(d) : null }
   process.stdout.write(JSON.stringify(out, null, 1) + '\n')
   process.exit(0)
 }
@@ -108,6 +110,73 @@ if (flags.has('--order')) {
   process.stdout.write(JSON.stringify(sorted) + '\n')
   process.exit(0)
 }
+
+// ---------------------------------------------------------------------------
+// A. CSS custom properties: @theme (incl. Tailwind's defaults) + legacy :root.
+
+const vars = {}
+for (const [name, { value }] of ds.theme.entries()) vars[name] = value.replace(/\s+/g, ' ')
+
+// ---------------------------------------------------------------------------
+// B. Legacy CSS: what its selectors put on elements (compared with Tailwind in section 4).
+
+const localVars = new Set()
+const readVars = new Set() // custom properties some legacy rule reads with var()
+const legacySimple = new Map() // class -> Map(prop -> {value, important})
+const legacyOther = new Map() // class -> [{selector, decls}] for every other selector that matches elements with it
+for (const file of config.legacy ?? []) {
+  const root = postcss.parse(fs.readFileSync(resolvePath(file), 'utf8'), { from: file })
+  root.walkDecls((d) => { for (const [, v] of d.value.matchAll(/var\(\s*(--[\w-]+)/g)) readVars.add(v) })
+  root.walkRules((rule) => {
+    const ctx = []
+    for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+      if (p.type === 'atrule') ctx.unshift(`@${p.name} ${p.params}`)
+      if (p.type === 'rule') ctx.unshift(p.selector)
+    }
+    if (ctx.some((c) => /^@(-\w+-)?keyframes/.test(c))) return
+    for (const sel of rule.selectors) {
+      if (ctx.length === 0 && sel.trim() === ':root') {
+        rule.walkDecls(/^--/, (d) => { vars[d.prop] ??= d.value.replace(/\s+/g, ' ') })
+        continue
+      }
+      // Set somewhere other than :root (`.progress { --size: … }`): defined,
+      // but its value depends on the element, so it carries no value.
+      rule.walkDecls(/^--/, (d) => { if (!(d.prop in vars)) localVars.add(d.prop) })
+      const ast = selectorParser().astSync(sel)
+      const nodes = ast.nodes[0]?.nodes ?? []
+      const simple = ctx.length === 0 && nodes.length === 1 && nodes[0].type === 'class'
+      const ruleDecls = new Map()
+      rule.each((d) => { if (d.type === 'decl') ruleDecls.set(d.prop, { value: d.value, important: !!d.important }) })
+      const positive = new Set()
+      ast.walkClasses((c) => {
+        // `.card:not(.bg-transparent)` doesn't match elements with the class
+        for (let p = c.parent; p; p = p.parent) if (p.type === 'pseudo' && p.value === ':not') return
+        positive.add(c.value)
+      })
+      for (const cls of positive) {
+        if (simple) {
+          const m = legacySimple.get(cls) ?? new Map()
+          for (const [k, v] of ruleDecls) m.set(k, v)
+          legacySimple.set(cls, m)
+        } else {
+          const list = legacyOther.get(cls) ?? []
+          list.push({ selector: [...ctx, sel.trim()].join(' → '), decls: ruleDecls })
+          legacyOther.set(cls, list)
+        }
+      }
+    }
+  })
+}
+
+// Classes the legacy selectors put on elements (`cargo tw dead`); exits
+// before the expensive probing below.
+const legacyClasses = [...new Set([...legacySimple.keys(), ...legacyOther.keys()])].sort()
+if (flags.has('--legacy-classes')) {
+  process.stdout.write(JSON.stringify(legacyClasses) + '\n')
+  process.exit(0)
+}
+
+const compiled = await compile(inputCss, loadOptions) // for its @source list
 
 // ---------------------------------------------------------------------------
 // 1. Every class Tailwind suggests (theme-backed values, static utilities).
@@ -129,8 +198,10 @@ for (const [name, meta] of ds.getClassList()) {
 }
 function rootsOf(name) {
   const n = name.replace(/^-/, '')
-  return ds.utilities.keys('functional').filter((r) => n.startsWith(r + '-'))
+  return functionalRoots.filter((r) => n.startsWith(r + '-'))
 }
+
+const classNames = Object.keys(classes)
 
 // ---------------------------------------------------------------------------
 // 2. Functional utilities accept open-ended values (p-13, w-7/9, bg-[#abc],
@@ -184,18 +255,18 @@ for (const root of ds.utilities.keys('functional').sort()) {
   const alone = classes[root] === undefined ? props(root) : null
   if (alone !== null) f.alone = alone
   // Modifiers: probe on a class from this root that advertises modifiers.
-  const base = Object.keys(classes).find((c) => c.startsWith(root + '-') && rootsOf(c).at(-1) === root &&
-    modifierNames.has(root) && ds.candidatesToCss([`${c}/50`])[0])
+  const base = modifierNames.has(root) &&
+    classNames.find((c) => c.startsWith(root + '-') && rootsOf(c).at(-1) === root && ok(`${c}/50`))
   if (base) {
     const m = {}
     for (const [shape, s] of Object.entries({ int: '37', decimal: '37.5', arb: '[0.3]', var: '(--x)' })) {
-      m[shape] = ds.candidatesToCss([`${base}/${s}`])[0] != null
+      m[shape] = ok(`${base}/${s}`)
     }
     // Properties a modifier adds (shadow-md/20 sets --tw-shadow-alpha)
     const without = new Set(propSets[props(base)])
     m.adds = propSets[props(`${base}/50`)].filter((k) => !without.has(k))
     m.named = [...modifierNames.get(root)].filter((n) => !/^\d+(\.\d+)?$/.test(n) &&
-      ds.candidatesToCss([`${base}/${n}`])[0] != null).sort()
+      ok(`${base}/${n}`)).sort()
     f.modifier = m
   }
   if (Object.keys(f).length) functional[root] = f
@@ -230,69 +301,9 @@ const variants = ds.getVariants().map((v) => {
   }
 })
 
-// ---------------------------------------------------------------------------
-// 4. CSS custom properties: @theme (incl. Tailwind's defaults) + legacy :root.
-
-const vars = {}
-for (const [name, { value }] of ds.theme.entries()) vars[name] = value.replace(/\s+/g, ' ')
 
 // ---------------------------------------------------------------------------
-// 5. Legacy CSS: classes whose name Tailwind also generates a rule for.
-
-const compiled = await compile(inputCss, loadOptions) // for its @source list
-
-const localVars = new Set()
-const readVars = new Set() // custom properties some legacy rule reads with var()
-const legacySimple = new Map() // class -> Map(prop -> {value, important})
-const legacyOther = new Map() // class -> [{selector, decls}] for every other selector that matches elements with it
-for (const file of config.legacy ?? []) {
-  const root = postcss.parse(fs.readFileSync(resolvePath(file), 'utf8'), { from: file })
-  root.walkDecls((d) => { for (const [, v] of d.value.matchAll(/var\(\s*(--[\w-]+)/g)) readVars.add(v) })
-  root.walkRules((rule) => {
-    const ctx = []
-    for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
-      if (p.type === 'atrule') ctx.unshift(`@${p.name} ${p.params}`)
-      if (p.type === 'rule') ctx.unshift(p.selector)
-    }
-    if (ctx.some((c) => /^@(-\w+-)?keyframes/.test(c))) return
-    for (const sel of rule.selectors) {
-      if (ctx.length === 0 && sel.trim() === ':root') {
-        rule.walkDecls(/^--/, (d) => { vars[d.prop] ??= d.value.replace(/\s+/g, ' ') })
-        continue
-      }
-      // Set somewhere other than :root (`.progress { --size: … }`): defined,
-      // but its value depends on the element, so it carries no value.
-      rule.walkDecls(/^--/, (d) => { if (!(d.prop in vars)) localVars.add(d.prop) })
-      const ast = selectorParser().astSync(sel)
-      const nodes = ast.nodes[0]?.nodes ?? []
-      const simple = ctx.length === 0 && nodes.length === 1 && nodes[0].type === 'class'
-      const ruleDecls = new Map()
-      rule.each((d) => { if (d.type === 'decl') ruleDecls.set(d.prop, { value: d.value, important: !!d.important }) })
-      const positive = new Set()
-      ast.walkClasses((c) => {
-        // `.card:not(.bg-transparent)` doesn't match elements with the class
-        for (let p = c.parent; p; p = p.parent) if (p.type === 'pseudo' && p.value === ':not') return
-        positive.add(c.value)
-      })
-      for (const cls of positive) {
-        if (simple) {
-          const m = legacySimple.get(cls) ?? new Map()
-          for (const [k, v] of ruleDecls) m.set(k, v)
-          legacySimple.set(cls, m)
-        } else {
-          const list = legacyOther.get(cls) ?? []
-          list.push({ selector: [...ctx, sel.trim()].join(' → '), decls: ruleDecls })
-          legacyOther.set(cls, list)
-        }
-      }
-    }
-  })
-}
-
-if (flags.has('--legacy-classes')) {
-  process.stdout.write(JSON.stringify([...new Set([...legacySimple.keys(), ...legacyOther.keys()])].sort()) + '\n')
-  process.exit(0)
-}
+// 4. Legacy collisions: Tailwind's rule vs the legacy rules for the same class.
 
 const norm = (v) => v.replace(/\s+/g, ' ').replace(/\s*([(),*/+])\s*/g, '$1').trim().toLowerCase()
 
@@ -386,6 +397,7 @@ function emittedBy(cls) {
     if (compiled.root && compiled.root !== 'none') sources.push({ ...compiled.root, negated: false })
     const scanner = new Scanner({ sources })
     scanner.scan()
+    // The same literals cargo-tw's literals.rs finds by lexing (for `cargo tw dead`).
     const TW_LITERAL = /\b(tw(?:_fmt)?!\s*[([{]\s*|#\[tw\(\s*)(r(#*)"[\s\S]*?"\3|"(?:[^"\\]|\\.)*")/g
     for (const file of scanner.files) {
       let content
@@ -403,7 +415,7 @@ function emittedBy(cls) {
 }
 
 const showDecl = (prop, d) => `${prop}: ${d.value}${d.important ? ' !important' : ''}`
-for (const cls of [...new Set([...legacySimple.keys(), ...legacyOther.keys()])].sort()) {
+for (const cls of legacyClasses) {
   const tw = decls(cls)
   if (!tw) continue
   const twTop = tw.filter((d) => d.key === d.prop)
@@ -487,7 +499,7 @@ const out = JSON.stringify(manifest) + '\n'
 const outPath = resolvePath(config.manifest ?? 'tw-manifest.json')
 if (flags.has('--check')) {
   const current = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : ''
-  if (current !== out) fail(`${path.relative(process.cwd(), outPath)} is stale; regenerate with: node ${process.argv[1]} ${configPath}`)
+  if (current !== out) fail(`${path.relative(process.cwd(), outPath)} is stale; regenerate it with \`cargo tw manifest\``)
   console.log('tw-manifest is up to date')
 } else {
   fs.writeFileSync(outPath, out)

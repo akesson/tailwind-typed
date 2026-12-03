@@ -42,7 +42,7 @@ struct Styles;
 impl Styles {
     const CARD: Tw = tw!("rounded p-4");
     fn card(&self) -> String {
-        // `Self::CARD` is checked by type only (a nested fn can't name `Self`)
+        // `Self::CARD` is checked by value in an inline const block
         tw_fmt!("{Self::CARD} flex")
     }
 }
@@ -52,4 +52,12 @@ fn local_consts() -> String {
     const LOCAL: Tw = tw!("gap-2");
     let _ = Styles.card();
     tw_fmt!("{LOCAL} {Styles::CARD} flex")
+}
+
+trait HasCls {
+    const CLS: Tw;
+}
+#[allow(dead_code)]
+fn generic<T: HasCls>() -> String {
+    tw_fmt!("{T::CLS} flex")
 }

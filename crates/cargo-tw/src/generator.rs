@@ -14,9 +14,7 @@ const FILES: [(&str, &str); 3] = [
 /// The generator with its pinned dependencies, installed once per version
 /// into the user cache (`$XDG_CACHE_HOME` or `~/.cache`, `tailwind-typed/`).
 fn install() -> Result<PathBuf, String> {
-    let hash = FILES.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, (_, c)| {
-        c.bytes().fold(h, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
-    });
+    let hash = tailwind_typed_core::fnv1a(FILES.map(|(_, c)| c).concat().as_bytes());
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
@@ -43,16 +41,13 @@ fn install() -> Result<PathBuf, String> {
 
 /// Runs the generator with stdout/stderr passed through; returns success.
 pub fn run(config: &Path, flags: &[&str]) -> Result<bool, String> {
-    let dir = install()?;
-    let status = node(&dir)?.arg(config).args(flags).status().map_err(|e| format!("can't run node: {e}"))?;
+    let status = generator(config)?.args(flags).status().map_err(|e| format!("can't run node: {e}"))?;
     Ok(status.success())
 }
 
 /// Runs the generator with `input` on stdin and returns its stdout.
 pub fn query(config: &Path, flag: &str, input: &str) -> Result<String, String> {
-    let dir = install()?;
-    let mut child = node(&dir)?
-        .arg(config)
+    let mut child = generator(config)?
         .arg(flag)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -66,8 +61,9 @@ pub fn query(config: &Path, flag: &str, input: &str) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
-fn node(dir: &Path) -> Result<Command, String> {
+/// `node <installed generator> <config>`.
+fn generator(config: &Path) -> Result<Command, String> {
     let mut c = Command::new("node");
-    c.arg(dir.join("tw-manifest.mjs"));
+    c.arg(install()?.join("tw-manifest.mjs")).arg(config);
     Ok(c)
 }

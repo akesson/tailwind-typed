@@ -1,11 +1,23 @@
 error[E0080]: evaluation panicked: `p-2` conflicts with a class in `{BASE}`: both set `padding`; which one wins depends on stylesheet order
- --> tests/ui/fail_fmt_conflict_const.rs:7:21
+ --> tests/ui/fail_fmt_conflict_const.rs:8:21
   |
-7 |     let _ = tw_fmt!("{BASE} p-2");
+8 |     let _ = tw_fmt!("{BASE} p-2");
   |                     ^^^^^^^^^^^^ evaluation of `main::_` failed here
 
 error[E0080]: evaluation panicked: `{BASE}` and `{HIDE}` contain conflicting classes (same properties); which one wins depends on stylesheet order
- --> tests/ui/fail_fmt_conflict_const.rs:8:21
+ --> tests/ui/fail_fmt_conflict_const.rs:9:21
   |
-8 |     let _ = tw_fmt!("{BASE} gap-2 {HIDE}");
+9 |     let _ = tw_fmt!("{BASE} gap-2 {HIDE}");
   |                     ^^^^^^^^^^^^^^^^^^^^^ evaluation of `main::_` failed here
+
+error[E0080]: evaluation panicked: `p-2` conflicts with a class in `{Self::CARD}`: both set `padding`; which one wins depends on stylesheet order
+  --> tests/ui/fail_fmt_conflict_const.rs:16:17
+   |
+16 |         tw_fmt!("{Self::CARD} p-2")
+   |                 ^^^^^^^^^^^^^^^^^^ evaluation of `Styles::card::{constant#0}` failed here
+
+note: erroneous constant encountered
+  --> tests/ui/fail_fmt_conflict_const.rs:16:17
+   |
+16 |         tw_fmt!("{Self::CARD} p-2")
+   |                 ^^^^^^^^^^^^^^^^^^

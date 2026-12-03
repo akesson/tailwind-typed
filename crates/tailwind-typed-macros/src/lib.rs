@@ -4,12 +4,14 @@ use proc_macro::TokenStream;
 
 use proc_macro2::Span;
 use quote::{format_ident, quote, quote_spanned};
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use syn::punctuated::Punctuated;
 use syn::{Expr, LitStr, Token};
-use tailwind_typed_core::{check, class_keys, ClassKey, Diagnostic, Manifest};
+use tailwind_typed_core::format::parse_format;
+use tailwind_typed_core::{check_classes, conflict_reason, ClassKey, Diagnostic, Manifest};
 
 const MANIFEST_FILE: &str = "tw-manifest.json";
 const MANIFEST_ENV: &str = "TAILWIND_TYPED_MANIFEST";
@@ -26,19 +28,24 @@ pub fn tw(input: TokenStream) -> TokenStream {
         }
     };
     let value = lit.value();
-    match load_and_check(&lit, &value, &value) {
-        Ok((track, m)) => {
-            let value = tw_value(&m, &value);
+    let manifest = match load_manifest(&lit) {
+        Ok(m) => m,
+        Err(e) => return e.into(),
+    };
+    match check_literal(&manifest, &lit, &value, &value) {
+        Ok(keys) => {
+            let track = track_manifest(&manifest);
+            let value = tw_value(&value, &keys);
             quote!({ #track #value }).into()
         }
         Err(errors) => quote!({ #errors ::tailwind_typed::Tw::__new("", &[]) }).into(),
     }
 }
 
-/// `Tw::__new("classes", &[keys])` for an already checked literal.
-fn tw_value(m: &Manifest, value: &str) -> proc_macro2::TokenStream {
+/// `Tw::__new("classes", &[keys])` for a checked literal.
+fn tw_value(value: &str, keys: &[ClassKey]) -> proc_macro2::TokenStream {
     let classes = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    let keys = class_keys(m, value).into_iter().map(|k| k.key);
+    let keys = keys.iter().map(|k| k.key);
     quote!(::tailwind_typed::Tw::__new(#classes, &[#(#keys),*]))
 }
 
@@ -96,7 +103,9 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     // become `__tw_a{i}`; inline placeholders get their own variable.
     let positional: Vec<&FmtArg> = args.iter().filter(|a| a.name.is_none()).collect();
     if let Some(a) = args.iter().skip_while(|a| a.name.is_none()).find(|a| a.name.is_none()) {
-        return syn::Error::new_spanned(&a.expr, "positional arguments must come before named ones").to_compile_error().into();
+        return syn::Error::new_spanned(&a.expr, "positional arguments must come before named ones")
+            .to_compile_error()
+            .into();
     }
     let mut used = vec![false; args.len()];
     let mut parts: Vec<(String, Expr)> = Vec::new(); // (label, expr) per placeholder
@@ -130,30 +139,38 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
         parts.push((label, expr));
     }
     if let Some(i) = used.iter().position(|u| !u) {
-        return syn::Error::new_spanned(&args[i].expr, "argument never used in the tw_fmt! string").to_compile_error().into();
+        return syn::Error::new_spanned(&args[i].expr, "argument never used in the tw_fmt! string")
+            .to_compile_error()
+            .into();
     }
 
-    let (track, m) = match load_and_check(&lit, &value, &parsed.checked) {
-        Ok(x) => x,
+    let manifest = match load_manifest(&lit) {
+        Ok(m) => m,
+        Err(e) => return fail(e),
+    };
+    let literal = match check_literal(&manifest, &lit, &value, &parsed.checked) {
+        Ok(keys) => keys,
         Err(errors) => return fail(errors),
     };
-    let literal = class_keys(&m, &parsed.checked);
+    let track = track_manifest(&manifest);
     let span = lit.span();
     let vars: Vec<_> = (0..parts.len()).map(|i| format_ident!("__tw_v{i}")).collect();
     let exprs = parts.iter().map(|(_, e)| e);
-    let checks = conflict_checks(&parts, &literal, span);
+    let checks = conflict_checks(&parts, &vars, &literal, span);
     // The string is assembled directly: literal pieces (`{{` unescaped) and parts, in order.
     let pieces: Vec<String> = parsed.pieces.iter().map(|p| p.replace("{{", "{").replace("}}", "}")).collect();
     let capacity = pieces.iter().map(String::len).sum::<usize>();
     let (first, rest) = pieces.split_first().expect("one more piece than placeholders");
+    let strs: Vec<_> = (0..parts.len()).map(|i| format_ident!("__tw_s{i}")).collect();
     quote_spanned!(span=> {
         #track
         #(let #vars = &(#exprs);)*
         #checks
-        let mut __tw_s = ::std::string::String::with_capacity(#capacity);
+        #(let #strs: &str = ::tailwind_typed::__private::TwClasses::tw_str(#vars);)*
+        let mut __tw_s = ::std::string::String::with_capacity(#capacity #(+ #strs.len())*);
         __tw_s.push_str(#first);
         #(
-            __tw_s.push_str(::tailwind_typed::__private::TwClasses::tw_str(#vars));
+            __tw_s.push_str(#strs);
             __tw_s.push_str(#rest);
         )*
         __tw_s
@@ -161,69 +178,111 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// `{BASE}`, `{styles::BADGE}`: a path ending in an UPPER_CASE name, which by
-/// Rust convention is a `const`, so its keys can be read in a const context.
-fn const_path(e: &Expr) -> Option<&syn::Path> {
-    let Expr::Path(p) = e else { return None };
-    let last = p.path.segments.last()?;
+/// How a part's classes can be known at compile time.
+enum Known<'a> {
+    /// `{BASE}`, `{styles::CARD}`: a `const`, read by value in a `const` item,
+    /// which `cargo check` evaluates.
+    Const(&'a syn::Path),
+    /// `{Self::CARD}`, `{T::CLS}`: a `const` a `const` item can't name, read
+    /// by value in an inline `const` block (evaluated by `cargo build`).
+    LocalConst(&'a syn::Path),
+    /// Anything else: by its type (`TwVariant` enums), in a generic fn's
+    /// inline `const`, evaluated when the fn is instantiated (`cargo build`).
+    ByType,
+}
+
+/// A path ending in an UPPER_CASE name is a `const` by Rust convention. Such a
+/// const must be a `Tw` or a `TwVariant` (they have `__tw_keys`).
+fn known(e: &Expr) -> Known<'_> {
+    let Expr::Path(p) = e else { return Known::ByType };
+    let (Some(first), Some(last)) = (p.path.segments.first(), p.path.segments.last()) else { return Known::ByType };
     let name = last.ident.to_string();
     let upper = name.chars().any(|c| c.is_ascii_uppercase())
         && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-    let has_self = p.path.segments.first().is_some_and(|s| s.ident == "Self");
-    (p.qself.is_none() && upper && !has_self && last.arguments.is_empty()).then_some(&p.path)
+    if p.qself.is_some() || !upper || !last.arguments.is_empty() {
+        return Known::ByType;
+    }
+    // `Self::X`, or `T::X` with a one-letter generic parameter
+    let first = first.ident.to_string();
+    let local = p.path.segments.len() > 1
+        && (first == "Self" || (first.len() == 1 && first.chars().all(|c| c.is_ascii_uppercase())));
+    if local {
+        Known::LocalConst(&p.path)
+    } else {
+        Known::Const(&p.path)
+    }
 }
 
-/// Compile-time conflict checks between the literal classes and the parts.
-/// `const` parts are checked in a plain `const` item (reported by `cargo check`).
-/// Type-level parts (`TwVariant` enums) need the part's type, which only the
-/// compiler knows: they're checked in a generic fn's inline `const`, which is
-/// evaluated when the fn is instantiated, i.e. by `cargo build`.
-fn conflict_checks(parts: &[(String, Expr)], literal: &[ClassKey], span: Span) -> proc_macro2::TokenStream {
+/// Compile-time conflict checks: the literal classes against each part, and
+/// the parts against each other. Each part's classes are a list of
+/// alternatives (`&[&[u64]]`: one per value it can hold); one const block per
+/// part reports the first conflicting literal class.
+fn conflict_checks(
+    parts: &[(String, Expr)],
+    vars: &[syn::Ident],
+    literal: &[ClassKey],
+    span: Span,
+) -> proc_macro2::TokenStream {
     if parts.is_empty() {
         return quote!();
     }
-    let both = |k: &ClassKey| k.props.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
-    let order = "which one wins depends on stylesheet order";
-    let consts: Vec<Option<&syn::Path>> = parts.iter().map(|(_, e)| const_path(e)).collect();
-    let tys: Vec<_> = (0..parts.len()).map(|i| format_ident!("__TwT{i}")).collect();
     let p = quote!(::tailwind_typed::__private);
-    // panic! in a const takes a format string: `{size}` would be read as a capture.
-    let esc = |m: String| m.replace('{', "{{").replace('}', "}}");
-    let mut const_checks = Vec::new();
-    let mut type_checks = Vec::new();
-    for (i, (label, _)) in parts.iter().enumerate() {
-        let ty = &tys[i];
-        for k in literal {
-            let key = k.key;
-            if let Some(path) = consts[i] {
-                let msg = esc(format!("`{}` conflicts with a class in `{{{label}}}`: both set {}; {order}", k.class, both(k)));
-                const_checks.push(quote_spanned!(span=> if #p::contains(#path.__tw_keys(), #key) { panic!(#msg) }));
+    let tys: Vec<_> = (0..parts.len()).map(|i| format_ident!("__TwT{i}")).collect();
+    let kinds: Vec<Known> = parts.iter().map(|(_, e)| known(e)).collect();
+    let alts: Vec<_> = kinds
+        .iter()
+        .zip(&tys)
+        .map(|(k, ty)| match k {
+            Known::Const(path) | Known::LocalConst(path) => quote_spanned!(span=> &[#path.__tw_keys()]),
+            Known::ByType => quote_spanned!(span=> #p::alts(#ty::__TW_ALTS)),
+        })
+        .collect();
+    let keys: Vec<u64> = literal.iter().map(|k| k.key).collect();
+    let (mut in_item, mut in_block, mut in_fn) = (Vec::new(), Vec::new(), Vec::new());
+    let mut place = |a: &Known, b: Option<&Known>, check: proc_macro2::TokenStream| match (a, b) {
+        (Known::Const(_), None | Some(Known::Const(_))) => in_item.push(check),
+        (Known::ByType, _) | (_, Some(Known::ByType)) => {
+            // A local const can't be named in the generic fn: such a pair isn't checked.
+            if !matches!((a, b), (Known::LocalConst(_), _) | (_, Some(Known::LocalConst(_)))) {
+                in_fn.push(check)
             }
-            let msg = esc(format!("`{}` conflicts with a class `{{{label}}}` can hold: both set {}; {order}", k.class, both(k)));
-            type_checks.push(quote_spanned!(span=> if #p::alts_contain(#ty::__TW_ALTS, #key) { panic!(#msg) }));
+        }
+        _ => in_block.push(check),
+    };
+    for (i, (label, _)) in parts.iter().enumerate() {
+        if !keys.is_empty() {
+            let how =
+                if matches!(kinds[i], Known::ByType) { "a class `{label}` can hold" } else { "a class in `{label}`" };
+            let msgs = literal.iter().map(|k| {
+                format!(
+                    "`{}` conflicts with {}: {}",
+                    k.class,
+                    how.replace("{label}", &format!("{{{label}}}")),
+                    conflict_reason(&k.props)
+                )
+            });
+            let a = &alts[i];
+            place(
+                &kinds[i],
+                None,
+                quote_spanned!(span=> if let Some(i) = #p::first_hit(#a, &[#(#keys),*]) { panic!("{}", [#(#msgs),*][i]) }),
+            );
         }
         for (j, (other, _)) in parts.iter().enumerate().skip(i + 1) {
-            let msg = esc(format!("`{{{label}}}` and `{{{other}}}` contain conflicting classes (same properties); {order}"));
-            let tj = &tys[j];
-            if let (Some(a), Some(b)) = (consts[i], consts[j]) {
-                const_checks.push(quote_spanned!(span=> if #p::intersects(#a.__tw_keys(), #b.__tw_keys()) { panic!(#msg) }));
-            }
-            type_checks.push(quote_spanned!(span=> if #p::alts_alts_intersect(#ty::__TW_ALTS, #tj::__TW_ALTS) { panic!(#msg) }));
-            if let Some(a) = consts[i] {
-                type_checks.push(quote_spanned!(span=> if #p::alts_intersect(#tj::__TW_ALTS, #a.__tw_keys()) { panic!(#msg) }));
-            }
-            if let Some(b) = consts[j] {
-                type_checks.push(quote_spanned!(span=> if #p::alts_intersect(#ty::__TW_ALTS, #b.__tw_keys()) { panic!(#msg) }));
-            }
+            let msg = format!("`{{{label}}}` and `{{{other}}}` contain conflicting classes (same properties); which one wins depends on stylesheet order");
+            let (a, b) = (&alts[i], &alts[j]);
+            place(&kinds[i], Some(&kinds[j]), quote_spanned!(span=> if #p::intersect(#a, #b) { panic!("{}", #msg) }));
         }
     }
-    let vars: Vec<_> = (0..parts.len()).map(|i| format_ident!("__tw_v{i}")).collect();
-    let const_item = (!const_checks.is_empty()).then(|| quote_spanned!(span=> const _: () = { #(#const_checks)* };));
+    let item = (!in_item.is_empty()).then(|| quote_spanned!(span=> const _: () = { #(#in_item)* };));
+    let block = (!in_block.is_empty()).then(|| quote_spanned!(span=> const { #(#in_block)* };));
+    // Also enforces `TwClasses` on every part.
     quote_spanned!(span=>
-        #const_item
+        #item
+        #block
         #[allow(non_snake_case)]
         fn __tw_check<#(#tys: ?Sized + #p::TwClasses),*>(#(_: &#tys),*) {
-            #(const { #type_checks })*
+            #(const { #in_fn };)*
         }
         __tw_check(#(#vars),*);
     )
@@ -239,13 +298,17 @@ pub fn derive_tw_variant(input: TokenStream) -> TokenStream {
             .to_compile_error()
             .into();
     };
+    let manifest = match load_manifest(&input.ident) {
+        Ok(m) => m,
+        Err(e) => return e.into(),
+    };
     let mut errors = proc_macro2::TokenStream::new();
     let mut arms = Vec::new();
     let mut alts = Vec::new();
-    let mut track = None;
     for v in &data.variants {
         if !matches!(v.fields, syn::Fields::Unit) {
-            errors.extend(syn::Error::new_spanned(&v.fields, "TwVariant supports unit variants only").to_compile_error());
+            errors
+                .extend(syn::Error::new_spanned(&v.fields, "TwVariant supports unit variants only").to_compile_error());
             continue;
         }
         let attrs: Vec<_> = v.attrs.iter().filter(|a| a.path().is_ident("tw")).collect();
@@ -266,14 +329,12 @@ pub fn derive_tw_variant(input: TokenStream) -> TokenStream {
             }
         };
         let value = lit.value();
-        match load_and_check(&lit, &value, &value) {
-            Ok((t, m)) => {
-                track.get_or_insert(t);
-                let tw = tw_value(&m, &value);
-                let keys = class_keys(&m, &value).into_iter().map(|k| k.key);
+        match check_literal(&manifest, &lit, &value, &value) {
+            Ok(keys) => {
                 let ident = &v.ident;
+                let tw = tw_value(&value, &keys);
                 arms.push(quote!(Self::#ident => #tw));
-                alts.push(quote!(&[#(#keys),*]));
+                alts.push(quote!(Self::#ident.__tw_keys()));
             }
             Err(e) => errors.extend(e),
         }
@@ -283,6 +344,7 @@ pub fn derive_tw_variant(input: TokenStream) -> TokenStream {
     }
     let name = &input.ident;
     let (impl_g, ty_g, where_g) = input.generics.split_for_impl();
+    let track = track_manifest(&manifest);
     quote! {
         const _: () = { #track };
         impl #impl_g #name #ty_g #where_g {
@@ -306,142 +368,42 @@ pub fn derive_tw_variant(input: TokenStream) -> TokenStream {
     .into()
 }
 
-struct Placeholder {
-    /// Text between the braces.
-    inner: String,
-    start: usize,
-    end: usize,
-}
-
-struct Format {
-    /// The literal with every placeholder blanked (same byte offsets): what gets checked.
-    checked: String,
-    /// The literal text between placeholders (one more than placeholders), still escaped.
-    pieces: Vec<String>,
-    placeholders: Vec<Placeholder>,
-}
-
-/// Splits a format string into checkable text and placeholders: `{}`, `{0}`,
-/// `{name}` (an argument or a captured variable) or any expression
-/// (`{item.class()}`, `{Size::Md.tw()}`).
-fn parse_format(value: &str) -> Result<Format, Diagnostic> {
-    let bytes = value.as_bytes();
-    let mut checked = bytes.to_vec();
-    let mut pieces = Vec::new();
-    let mut placeholders = Vec::new();
-    let mut i = 0;
-    let mut copied = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'{' | b'}' if bytes.get(i + 1) == Some(&bytes[i]) => i += 2,
-            b'}' => {
-                return Err(Diagnostic { start: i, end: i + 1, message: "unmatched `}` in format string (write `}}`)".into() })
-            }
-            b'{' => {
-                let end = matching_brace(bytes, i).ok_or_else(|| Diagnostic {
-                    start: i,
-                    end: value.len(),
-                    message: "unclosed `{` in format string".into(),
-                })?;
-                let touches = |b: Option<&u8>| b.is_some_and(|b| !b.is_ascii_whitespace());
-                if touches(i.checked_sub(1).and_then(|p| bytes.get(p))) || touches(bytes.get(end)) {
-                    return Err(Diagnostic {
-                        start: i,
-                        end,
-                        message: format!(
-                            "`{}` is glued to a class: interpolate whole class lists separated by spaces, \
-                             so every class is written out where tw! can check it",
-                            &value[i..end]
-                        ),
-                    });
-                }
-                let inner = &value[i + 1..end - 1];
-                if has_format_spec(inner) {
-                    return Err(Diagnostic {
-                        start: i,
-                        end,
-                        message: format!("`{}`: format specs don't apply to class lists", &value[i..end]),
-                    });
-                }
-                pieces.push(value[copied..i].to_string());
-                copied = end;
-                placeholders.push(Placeholder { inner: inner.to_string(), start: i, end });
-                checked[i..end].fill(b' ');
-                i = end;
-            }
-            _ => i += 1,
-        }
-    }
-    pieces.push(value[copied..].to_string());
-    let checked = String::from_utf8(checked).expect("only ASCII bytes were replaced");
-    Ok(Format { checked, pieces, placeholders })
-}
-
-/// Index just past the `}` closing the `{` at `open`, skipping nested braces
-/// and string/char literals inside an expression.
-fn matching_brace(bytes: &[u8], open: usize) -> Option<usize> {
-    let mut depth = 0;
-    let mut i = open;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i + 1);
-                }
-            }
-            b'"' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-            }
-            b'\'' if bytes.get(i + 2) == Some(&b'\'') => i += 2,
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-/// `{name:>4}`, `{0:?}`: an argument with a format spec (a `::` path is not one).
-fn has_format_spec(inner: &str) -> bool {
-    match inner.find(':') {
-        Some(p) if inner[p + 1..].starts_with(':') => false,
-        Some(p) => {
-            let arg = inner[..p].trim();
-            let arg = arg.strip_prefix("r#").unwrap_or(arg);
-            arg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        }
-        None => false,
-    }
-}
-
-/// Checks `checked` (byte-aligned with `value`). Ok: an item that makes cargo
-/// rebuild when the manifest changes, and the manifest. Err: the errors.
-fn load_and_check(
+/// Checks `checked` (byte-aligned with `value`): the accepted classes' conflict
+/// keys, or the errors.
+fn check_literal(
+    m: &Manifest,
     lit: &LitStr,
     value: &str,
     checked: &str,
-) -> Result<(proc_macro2::TokenStream, Arc<Manifest>), proc_macro2::TokenStream> {
-    let (path, manifest) = load_manifest().map_err(|e| syn::Error::new(lit.span(), e).to_compile_error())?;
-    let diags = check(&manifest, checked);
-    if !diags.is_empty() {
-        return Err(diags.iter().map(|d| report(lit, value, d)).collect());
+) -> Result<Vec<ClassKey>, proc_macro2::TokenStream> {
+    let c = check_classes(m, checked);
+    if c.diagnostics.is_empty() {
+        Ok(c.keys)
+    } else {
+        Err(c.diagnostics.iter().map(|d| report(lit, value, d)).collect())
     }
-    let path = path.to_string_lossy().into_owned();
-    // include_bytes! in an unused fn: cargo tracks the file (rebuilds when the
-    // manifest changes), but a non-generic fn body isn't encoded in the rlib
-    // and is never linked, so the bytes reach neither the rlib nor the binary.
-    // (A `const _` with the bytes put the manifest into rlib metadata.)
-    let track = quote! {
+}
+
+/// An item that makes cargo rebuild the crate when the manifest changes,
+/// emitted once per crate (it costs compile time: rustc reads the file).
+/// include_bytes! in an unused fn: cargo tracks the file, but a non-generic fn
+/// body isn't encoded in the rlib and is never linked, so the bytes reach
+/// neither the rlib nor the binary. (A `const _` put them into rlib metadata.)
+fn track_manifest(m: &Loaded) -> proc_macro2::TokenStream {
+    static TRACKED: Mutex<Option<HashSet<(String, PathBuf)>>> = Mutex::new(None);
+    let krate = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default()
+        + &std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
+    let mut tracked = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
+    if !tracked.get_or_insert_with(HashSet::new).insert((krate, m.path.clone())) {
+        return quote!();
+    }
+    let path = m.path.to_string_lossy().into_owned();
+    quote! {
         #[allow(dead_code)]
         fn __tailwind_typed_manifest() {
             let _ = include_bytes!(#path);
         }
-    };
-    Ok((track, manifest))
+    }
 }
 
 /// An error pointing at the offending class. Stable Rust can't point inside a
@@ -460,23 +422,39 @@ fn report(lit: &LitStr, value: &str, d: &Diagnostic) -> proc_macro2::TokenStream
     syn::Error::new(span.unwrap_or_else(|| lit.span()), message).to_compile_error()
 }
 
-type Loaded = (PathBuf, Arc<Manifest>);
+/// The manifest and where it was read from.
+struct Loaded {
+    path: PathBuf,
+    manifest: Arc<Manifest>,
+}
+
+impl std::ops::Deref for Loaded {
+    type Target = Manifest;
+    fn deref(&self) -> &Manifest {
+        &self.manifest
+    }
+}
 
 /// The manifest, parsed once per compiler process and re-read if it changed.
-fn load_manifest() -> Result<Loaded, String> {
+/// Errors are reported at `at`.
+fn load_manifest(at: &impl quote::ToTokens) -> Result<Loaded, proc_macro2::TokenStream> {
     static CACHE: Mutex<Option<(PathBuf, SystemTime, Arc<Manifest>)>> = Mutex::new(None);
-    let path = find_manifest()?;
-    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((p, t, m)) = cache.as_ref() {
-        if *p == path && *t == mtime {
-            return Ok((path, m.clone()));
+    let load = || -> Result<Loaded, String> {
+        let path = find_manifest()?;
+        let mtime =
+            std::fs::metadata(&path).and_then(|m| m.modified()).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((p, t, m)) = cache.as_ref() {
+            if *p == path && *t == mtime {
+                return Ok(Loaded { path, manifest: m.clone() });
+            }
         }
-    }
-    let json = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let manifest = Arc::new(Manifest::from_json(&json).map_err(|e| format!("{}: {e}", path.display()))?);
-    *cache = Some((path.clone(), mtime, manifest.clone()));
-    Ok((path, manifest))
+        let json = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let manifest = Arc::new(Manifest::from_json(&json).map_err(|e| format!("{}: {e}", path.display()))?);
+        *cache = Some((path.clone(), mtime, manifest.clone()));
+        Ok(Loaded { path, manifest })
+    };
+    load().map_err(|e| syn::Error::new_spanned(at, e).to_compile_error())
 }
 
 /// `$TAILWIND_TYPED_MANIFEST` (relative to the crate being compiled), else the
@@ -487,18 +465,10 @@ fn find_manifest() -> Result<PathBuf, String> {
         let p = crate_dir.join(p);
         return if p.is_file() { Ok(p) } else { Err(format!("{MANIFEST_ENV}={} does not exist", p.display())) };
     }
-    let mut dir: Option<&Path> = Some(&crate_dir);
-    while let Some(d) = dir {
-        let candidate = d.join(MANIFEST_FILE);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-        dir = d.parent();
-    }
-    Err(format!(
-        "no {MANIFEST_FILE} found in {} or its parents; generate one with tailwind-typed's generator \
-         (node generator/tw-manifest.mjs tailwind-typed.json) or set {MANIFEST_ENV}",
-        crate_dir.display()
-    ))
+    crate_dir.ancestors().map(|d| d.join(MANIFEST_FILE)).find(|p| p.is_file()).ok_or_else(|| {
+        format!(
+            "no {MANIFEST_FILE} found in {} or its parents; generate one with `cargo tw manifest` or set {MANIFEST_ENV}",
+            crate_dir.display()
+        )
+    })
 }
-
