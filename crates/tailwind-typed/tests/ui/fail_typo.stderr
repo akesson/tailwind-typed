@@ -1,0 +1,15 @@
+error: unknown utility `font-medum`: Tailwind 4.1.5 generates nothing for it; did you mean `font-medium`?
+         |  flex font-medum hovr:p-2
+         |       ^^^^^^^^^^
+ --> tests/ui/fail_typo.rs:4:17
+  |
+4 |     let _ = tw!("flex font-medum hovr:p-2");
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: unknown variant `hovr:`; did you mean `hover:`?
+         |  flex font-medum hovr:p-2
+         |                  ^^^^
+ --> tests/ui/fail_typo.rs:4:17
+  |
+4 |     let _ = tw!("flex font-medum hovr:p-2");
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^

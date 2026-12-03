@@ -1,0 +1,15 @@
+error: `hidden` conflicts with `flex`: both set `display`; which one wins depends on stylesheet order
+         |  flex p-2 hidden p-4
+         |           ^^^^^^
+ --> tests/ui/fail_conflict.rs:4:17
+  |
+4 |     let _ = tw!("flex p-2 hidden p-4");
+  |                 ^^^^^^^^^^^^^^^^^^^^^
+
+error: `p-4` conflicts with `p-2`: both set `padding`; which one wins depends on stylesheet order
+         |  flex p-2 hidden p-4
+         |                  ^^^
+ --> tests/ui/fail_conflict.rs:4:17
+  |
+4 |     let _ = tw!("flex p-2 hidden p-4");
+  |                 ^^^^^^^^^^^^^^^^^^^^^

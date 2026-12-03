@@ -1,0 +1,155 @@
+//! The `tw-manifest.json` model, written by `generator/tw-manifest.mjs`.
+
+use serde::Deserialize;
+use std::collections::HashMap;
+
+pub const MANIFEST_VERSION: u32 = 2;
+
+/// Index into [`Manifest::prop_sets`].
+pub type PropSet = u32;
+
+#[derive(Debug, Deserialize)]
+pub struct Manifest {
+    pub version: u32,
+    pub tailwind: String,
+    #[serde(default)]
+    pub bans: Bans,
+    /// Tailwind's data-type names, in the order the generator probed them.
+    pub data_types: Vec<String>,
+    /// Values probed as `root-[sample]`; `Functional::arb[i]` is the answer for sample `i`.
+    pub arb_samples: Vec<String>,
+    /// Sorted property keys a utility sets (`padding`, `:where(& > :not(:last-child)){margin-inline-start}`).
+    pub prop_sets: Vec<Vec<String>>,
+    /// Every class Tailwind's `getClassList()` reports: `PropSet * 2 + takes_modifier`.
+    /// Use [`Manifest::class`].
+    pub classes: HashMap<String, u32>,
+    /// Functional utility roots (`p`, `bg`, `border-t`) and the value shapes they accept.
+    pub functional: HashMap<String, Functional>,
+    pub variants: Vec<VariantInfo>,
+    /// CSS custom properties defined by `@theme` or the legacy CSS. `None` when
+    /// defined only on some element, so the value depends on context.
+    pub vars: HashMap<String, Option<String>>,
+    /// Patterns for variables defined outside CSS (inline styles). Trailing `*` = prefix.
+    #[serde(default)]
+    pub extra_vars: Vec<String>,
+    /// Class name → why using it is unsafe given the legacy CSS (a `tw!` error).
+    pub collisions: HashMap<String, String>,
+    /// Class name → legacy elements Tailwind's rule already styles, because
+    /// the sources spell the class outside `tw!`. Repo-level, not a `tw!` error.
+    #[serde(default)]
+    pub emission: HashMap<String, String>,
+    #[serde(skip)]
+    sample_signatures: std::sync::OnceLock<Vec<u64>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Bans {
+    /// Variant name → reason. Also matches the variant inside compounds (`group-hover`).
+    #[serde(default)]
+    pub variants: HashMap<String, String>,
+    /// Utility (exact, or prefix ending in `*`) → reason.
+    #[serde(default)]
+    pub utilities: HashMap<String, String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Functional {
+    /// Bare value shapes (`int`, `zero`, `quarter`, `decimal`, `fraction`) → properties.
+    #[serde(default)]
+    pub bare: HashMap<String, PropSet>,
+    /// Same shapes with a leading `-`, plus `var` (`-mt-(--x)`).
+    #[serde(default)]
+    pub neg: HashMap<String, PropSet>,
+    /// Parallel to [`Manifest::arb_samples`].
+    #[serde(default)]
+    pub arb: Vec<Option<PropSet>>,
+    /// `root-[type:var(--x)]` per data type.
+    #[serde(default)]
+    pub arb_typed: HashMap<String, PropSet>,
+    /// `root-(type:--x)` per data type.
+    #[serde(default)]
+    pub var_typed: HashMap<String, PropSet>,
+    /// `-root-[sample]`, parallel to [`Manifest::arb_samples`].
+    #[serde(default)]
+    pub neg_arb: Vec<Option<PropSet>>,
+    /// `root-(--x)`.
+    pub var: Option<PropSet>,
+    /// The root on its own (`rounded`), when not in `classes`.
+    pub alone: Option<PropSet>,
+    /// Bare shapes (and `var`) that accept a `/modifier`.
+    #[serde(default)]
+    pub mod_ok: Vec<String>,
+    /// Whether `root-[sample]/50` is valid, parallel to [`Manifest::arb_samples`].
+    #[serde(default)]
+    pub arb_mod: Vec<bool>,
+    pub modifier: Option<Modifier>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Modifier {
+    pub int: bool,
+    pub decimal: bool,
+    pub arb: bool,
+    pub var: bool,
+    pub named: Vec<String>,
+    /// Property keys a modifier adds to the base class.
+    #[serde(default)]
+    pub adds: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VariantInfo {
+    pub name: String,
+    /// `static`, `functional`, `compound` or `arbitrary`.
+    pub kind: String,
+    pub values: Vec<String>,
+    pub arbitrary: bool,
+    #[serde(default)]
+    pub bare_word: bool,
+    #[serde(default)]
+    pub bare_number: bool,
+    #[serde(default)]
+    pub named: bool,
+    /// For compound variants: the variants allowed after `name-`.
+    #[serde(default)]
+    pub children: Vec<String>,
+}
+
+impl Manifest {
+    pub fn from_json(json: &str) -> Result<Manifest, String> {
+        // Check the version first, so an old/new manifest gives a clear message
+        // instead of a missing-field error.
+        #[derive(Deserialize)]
+        struct Version {
+            version: u32,
+        }
+        let v: Version = serde_json::from_str(json).map_err(|e| format!("invalid tw-manifest.json: {e}"))?;
+        if v.version != MANIFEST_VERSION {
+            return Err(format!(
+                "tw-manifest.json has format version {}, this tailwind-typed reads version {MANIFEST_VERSION}; \
+                 regenerate it with the generator from the same tailwind-typed release",
+                v.version
+            ));
+        }
+        serde_json::from_str(json).map_err(|e| format!("invalid tw-manifest.json: {e}"))
+    }
+
+    /// Type signature of each of [`Manifest::arb_samples`].
+    pub fn sample_signatures(&self) -> &[u64] {
+        self.sample_signatures.get_or_init(|| {
+            self.arb_samples
+                .iter()
+                .map(|s| crate::datatype::signature(&self.data_types, &crate::datatype::decode_arbitrary(s)))
+                .collect()
+        })
+    }
+
+    /// A listed class: what it sets, and whether it takes a modifier.
+    pub fn class(&self, name: &str) -> Option<(PropSet, bool)> {
+        self.classes.get(name).map(|&v| (v / 2, v % 2 == 1))
+    }
+
+    pub fn props(&self, set: PropSet) -> &[String] {
+        &self.prop_sets[set as usize]
+    }
+}

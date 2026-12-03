@@ -1,0 +1,7 @@
+error: `font-medium` collides with a legacy class: legacy `.font-medium` also sets `letter-spacing: var(--letter-spacing-1)`; sets `font-weight: var(--font-weight-medium) !important`, which overrides every Tailwind `font-weight` utility on the element
+         |  inline-flex font-medium
+         |              ^^^^^^^^^^^
+ --> tests/ui/fail_bug1_font_medium.rs:4:17
+  |
+4 |     let _ = tw!("inline-flex font-medium");
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^
