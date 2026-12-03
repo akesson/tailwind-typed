@@ -5,9 +5,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+rust-version = "1.79"
+
+[features]
+# `class: tw!("…")` in rsx: implements dioxus' IntoAttributeValue for Tw.
+dioxus = ["dep:dioxus-core"]
 
 [dependencies]
 tailwind-typed-macros.workspace = true
+dioxus-core = { version = "0.7", optional = true, default-features = false }
 
 [dev-dependencies]
 trybuild = "1"

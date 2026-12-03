@@ -5,5 +5,5 @@ pub mod check;
 pub mod datatype;
 pub mod manifest;
 
-pub use check::{check, resolve, Diagnostic, Props};
+pub use check::{check, class_keys, resolve, ClassKey, Diagnostic, Props};
 pub use manifest::Manifest;

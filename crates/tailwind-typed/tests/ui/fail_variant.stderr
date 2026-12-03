@@ -1,0 +1,25 @@
+error: unknown utility `font-medum`: Tailwind 4.1.5 generates nothing for it; did you mean `font-medium`?
+         |  font-medum
+         |  ^^^^^^^^^^
+ --> tests/ui/fail_variant.rs:5:10
+  |
+5 |     #[tw("font-medum")]
+  |          ^^^^^^^^^^^^
+
+error: each TwVariant variant needs exactly one #[tw("…")]
+ --> tests/ui/fail_variant.rs:7:5
+  |
+7 |     Missing,
+  |     ^^^^^^^
+
+error: TwVariant supports unit variants only
+ --> tests/ui/fail_variant.rs:8:9
+  |
+8 |     Data(u8),
+  |         ^^^^
+
+error: TwVariant needs an enum with one #[tw("…")] per variant
+  --> tests/ui/fail_variant.rs:12:8
+   |
+12 | struct NotEnum;
+   |        ^^^^^^^
