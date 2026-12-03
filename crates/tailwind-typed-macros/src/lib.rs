@@ -257,7 +257,7 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     // The string: literal pieces and parts, in order. Braces stay as written
     // (`{{` too), so the classes are the ones Tailwind finds in the source.
     let (first, rest) = parsed.pieces.split_first().expect("one more piece than placeholders");
-    let strs: Vec<_> = parts.iter().map(|part| format_ident!("__tw_s{}", part.src)).collect();
+    let strs: Vec<_> = parts.iter().map(|part| source_part(part.src)).collect();
     let p = quote!(::tailwind_typed::__private);
     let lit_entries = literal.iter().map(|k| {
         let (class, key, reason) = (&k.class, k.key, conflict_reason(&k.props));
@@ -459,36 +459,45 @@ fn conflict_checks(parts: &[Part], literal: &[ClassKey], span: Span) -> proc_mac
         return quote!();
     }
     let p = quote!(::tailwind_typed::__private);
-    let tys: Vec<_> = (0..parts.len()).map(|i| format_ident!("__TwT{i}")).collect();
     let [in_item, in_block, in_fn] = check_buckets(parts, literal, span);
     let item = (!in_item.is_empty()).then(|| quote_spanned!(span=> const _: () = { #(#in_item)* };));
     let block = (!in_block.is_empty()).then(|| quote_spanned!(span=> const { #(#in_block)* };));
-    let vars = parts.iter().map(|p| &p.var);
-    let args: Vec<_> = (0..parts.len()).map(|i| format_ident!("__tw_p{i}")).collect();
-    // The first placeholder of each source.
-    let firsts: Vec<usize> = (0..parts.len()).filter(|&i| parts[..i].iter().all(|q| q.src != parts[i].src)).collect();
-    let m = firsts.len();
-    let read = firsts.iter().map(|&i| &args[i]);
-    let strs = firsts.iter().map(|&i| format_ident!("__tw_s{}", parts[i].src));
-    // Also enforces `TwClasses` on every part, and reads each part's classes
+    // One argument per source: placeholders that repeat one share it.
+    let mut seen = HashSet::new();
+    let sources: Vec<&Part> = parts.iter().filter(|part| seen.insert(part.src)).collect();
+    let m = sources.len();
+    let tys: Vec<_> = sources.iter().map(|s| type_param(s.src)).collect();
+    let args: Vec<_> = sources.iter().map(|s| format_ident!("__tw_p{}", s.src)).collect();
+    let vars = sources.iter().map(|s| &s.var);
+    let strs = sources.iter().map(|s| source_part(s.src));
+    // Also enforces `TwClasses` on every part, and reads each source's classes
     // (inside, where the bound holds, so a wrong type is one error, not two).
     quote_spanned!(span=>
         #item
         #block
-        #[allow(non_snake_case, unused_variables)]
+        #[allow(non_snake_case)]
         fn __tw_check<'a, #(#tys: ?Sized + #p::TwClasses),*>(#(#args: &'a #tys),*) -> [(#p::Cow<'a, str>, #p::Cow<'a, [u64]>); #m] {
             #(const { #in_fn };)*
-            [#(#p::TwClasses::__tw_part(#read)),*]
+            [#(#p::part(#args)),*]
         }
         let [#(#strs),*] = __tw_check(#(#vars),*);
     )
 }
 
+/// The variable holding a source's `(classes, keys)` in a `tw_fmt!` expansion.
+fn source_part(src: usize) -> syn::Ident {
+    format_ident!("__tw_s{src}")
+}
+
+/// A source's type parameter in `__tw_check`.
+fn type_param(src: usize) -> syn::Ident {
+    format_ident!("__TwT{src}")
+}
+
 /// The checks for [`conflict_checks`] by where they run: a `const` item, an
-/// inline `const` block, the generic fn (its type parameters are `__TwT{i}`).
+/// inline `const` block, the generic fn (its type parameters are [`type_param`]s).
 fn check_buckets(parts: &[Part], literal: &[ClassKey], span: Span) -> [Vec<proc_macro2::TokenStream>; 3] {
     let p = quote!(::tailwind_typed::__private);
-    let tys: Vec<_> = (0..parts.len()).map(|i| format_ident!("__TwT{i}")).collect();
     // (part index, where, alternatives, how messages describe it)
     let mut views: Vec<(usize, Where, proc_macro2::TokenStream, String)> = Vec::new();
     for (i, part) in parts.iter().enumerate() {
@@ -510,7 +519,7 @@ fn check_buckets(parts: &[Part], literal: &[ClassKey], span: Span) -> [Vec<proc_
             views.push((i, if local { Where::Block } else { Where::Item }, quote!(&[#(#alts),*]), how));
         }
         if !part.bare {
-            let ty = &tys[i];
+            let ty = type_param(part.src);
             views.push((
                 i,
                 Where::Fn,
@@ -629,10 +638,6 @@ pub fn derive_tw_variant(input: TokenStream) -> TokenStream {
                 ::core::option::Option::Some(&[#(#alts),*]);
             fn tw(&self) -> ::tailwind_typed::TwString {
                 Self::tw(self).into()
-            }
-            fn __tw_part(&self) -> (::tailwind_typed::__private::Cow<'_, str>, ::tailwind_typed::__private::Cow<'_, [u64]>) {
-                use ::tailwind_typed::__private::Cow;
-                (Cow::Borrowed(self.__tw_str()), Cow::Borrowed(self.__tw_keys()))
             }
         }
     }

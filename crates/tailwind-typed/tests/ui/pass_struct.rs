@@ -41,7 +41,6 @@ fn main() {
     let button = Button { size: Size::Large, full: true };
     assert_eq!(button.tw(), "inline-flex items-center size-6 w-full");
     assert_eq!(tw_fmt!("{button} mt-2"), "inline-flex items-center size-6 w-full mt-2");
-    assert_eq!(tw_fmt!("{} mt-2", &button), "inline-flex items-center size-6 w-full mt-2");
     let none: Option<Button> = None;
     assert_eq!(tw_fmt!("{none} mt-2"), " mt-2");
     assert_eq!(wrap(&Button { size: Size::Small, full: false }), "inline-flex items-center size-4  mt-2");

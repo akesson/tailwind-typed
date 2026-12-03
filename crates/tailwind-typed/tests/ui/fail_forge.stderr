@@ -1,3 +1,17 @@
+error[E0603]: module `sealed` is private
+  --> tests/ui/fail_forge.rs:23:28
+   |
+23 |         _: tailwind_typed::sealed::Seal,
+   |                            ^^^^^^  ---- struct `Seal` is not publicly re-exported
+   |                            |
+   |                            private module
+   |
+note: the module `sealed` is defined here
+  --> src/lib.rs
+   |
+   | mod sealed {
+   | ^^^^^^^^^^
+
 error[E0277]: the trait bound `TwString: From<&str>` is not satisfied
  --> tests/ui/fail_forge.rs:8:31
   |

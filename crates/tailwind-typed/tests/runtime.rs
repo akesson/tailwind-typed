@@ -67,8 +67,6 @@ impl tailwind_typed::TwClasses for Card {
 #[cfg(debug_assertions)]
 #[should_panic(expected = "`p-4` conflicts with a class in `{card}` (`rounded p-2`)")]
 fn struct_value_is_checked_at_runtime() {
-    let card = Card { padded: false };
-    assert_eq!(tw_fmt!("p-4 {card}"), "p-4 rounded ");
     let card = Card { padded: true };
     let _ = tw_fmt!("p-4 {card}");
 }

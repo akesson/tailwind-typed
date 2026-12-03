@@ -118,9 +118,9 @@ impl PartialEq<&str> for Tw {
 /// so helpers can return one and callers can compose it further.
 #[derive(Clone, Default)]
 pub struct TwString {
-    classes: String,
-    /// Conflict keys of every part, in debug builds (for the runtime check when composed).
-    keys: Vec<u64>,
+    classes: Cow<'static, str>,
+    /// Conflict keys of every part (for the debug-build runtime check when composed).
+    keys: Cow<'static, [u64]>,
 }
 
 impl TwString {
@@ -157,16 +157,14 @@ impl AsRef<str> for TwString {
 
 impl From<TwString> for String {
     fn from(t: TwString) -> String {
-        t.classes
+        t.classes.into_owned()
     }
 }
 
+/// Borrows the `Tw`'s static string: no allocation.
 impl From<Tw> for TwString {
     fn from(t: Tw) -> TwString {
-        TwString {
-            classes: t.classes.to_string(),
-            keys: if cfg!(debug_assertions) { t.keys.to_vec() } else { Vec::new() },
-        }
+        TwString { classes: Cow::Borrowed(t.classes), keys: Cow::Borrowed(t.keys) }
     }
 }
 
@@ -198,7 +196,7 @@ impl PartialEq<&str> for TwString {
 
 impl PartialEq<String> for TwString {
     fn eq(&self, other: &String) -> bool {
-        &self.classes == other
+        self.classes == *other
     }
 }
 
@@ -223,6 +221,9 @@ impl PartialEq<String> for TwString {
 ///
 /// Conflicts between such a value and the rest of a `tw_fmt!` depend on its
 /// data, so they are checked at runtime (debug builds).
+///
+/// The macros expand to `#[doc(hidden)]` items (`Tw::__new`, `__private`).
+/// They are not API: calling them directly bypasses the checks.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a checked class list",
     label = "a tw_fmt! placeholder must be a checked class list",
@@ -239,21 +240,25 @@ pub trait TwClasses {
     /// The classes.
     fn tw(&self) -> TwString;
 
-    /// The classes and their conflict keys (for the debug-build runtime
-    /// check), borrowed where the value already holds them.
+    /// The classes and their conflict keys, borrowed where the value holds
+    /// them. Only this crate can override it (`Seal` can't be named outside),
+    /// so what `tw_fmt!` reads is always what `tw()` returns.
     #[doc(hidden)]
-    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+    fn __tw_part(&self, _: sealed::Seal) -> (Cow<'_, str>, Cow<'_, [u64]>) {
         let TwString { classes, keys } = self.tw();
-        (Cow::Owned(classes), Cow::Owned(keys))
+        (classes, keys)
     }
 }
+
+mod sealed {
+    #[derive(Clone, Copy)]
+    pub struct Seal;
+}
+use sealed::Seal;
 
 impl TwClasses for Tw {
     fn tw(&self) -> TwString {
         TwString::from(*self)
-    }
-    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
-        (Cow::Borrowed(self.classes), Cow::Borrowed(self.keys))
     }
 }
 
@@ -261,7 +266,7 @@ impl TwClasses for TwString {
     fn tw(&self) -> TwString {
         self.clone()
     }
-    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+    fn __tw_part(&self, _: Seal) -> (Cow<'_, str>, Cow<'_, [u64]>) {
         (Cow::Borrowed(&self.classes), Cow::Borrowed(&self.keys))
     }
 }
@@ -271,8 +276,8 @@ impl<T: TwClasses + ?Sized> TwClasses for &T {
     fn tw(&self) -> TwString {
         (**self).tw()
     }
-    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
-        (**self).__tw_part()
+    fn __tw_part(&self, seal: Seal) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+        (**self).__tw_part(seal)
     }
 }
 
@@ -282,8 +287,8 @@ impl<T: TwClasses> TwClasses for Option<T> {
     fn tw(&self) -> TwString {
         self.as_ref().map_or_else(TwString::default, T::tw)
     }
-    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
-        self.as_ref().map_or((Cow::Borrowed(""), Cow::Borrowed(&[])), T::__tw_part)
+    fn __tw_part(&self, seal: Seal) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+        self.as_ref().map_or((Cow::Borrowed(""), Cow::Borrowed(&[])), |t| t.__tw_part(seal))
     }
 }
 
@@ -300,9 +305,9 @@ pub fn unchecked(classes: &str) -> Unchecked<'_> {
 
 impl TwClasses for Unchecked<'_> {
     fn tw(&self) -> TwString {
-        __private::concat(&[self.0])
+        TwString { classes: Cow::Owned(self.0.to_owned()), keys: Cow::Borrowed(&[]) }
     }
-    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+    fn __tw_part(&self, _: Seal) -> (Cow<'_, str>, Cow<'_, [u64]>) {
         (Cow::Borrowed(self.0), Cow::Borrowed(&[]))
     }
 }
@@ -317,7 +322,7 @@ impl dioxus_core::IntoAttributeValue for Tw {
 #[cfg(feature = "dioxus")]
 impl dioxus_core::IntoAttributeValue for TwString {
     fn into_value(self) -> dioxus_core::AttributeValue {
-        dioxus_core::AttributeValue::Text(self.classes)
+        dioxus_core::AttributeValue::Text(self.classes.into_owned())
     }
 }
 
@@ -328,10 +333,15 @@ pub mod __private {
     use crate::TwString;
     pub use std::borrow::Cow;
 
+    /// A `tw_fmt!` part's classes and conflict keys.
+    pub fn part<T: TwClasses + ?Sized>(t: &T) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+        t.__tw_part(crate::Seal)
+    }
+
     /// Ends a `tw_fmt!` in release builds: joins `pieces` (literal text and
     /// parts, in order).
     pub fn concat(pieces: &[&str]) -> TwString {
-        TwString { classes: pieces.concat(), keys: Vec::new() }
+        TwString { classes: Cow::Owned(pieces.concat()), keys: Cow::Borrowed(&[]) }
     }
 
     /// Ends a `tw_fmt!` in debug builds: joins `pieces`, checks the parts
@@ -362,7 +372,7 @@ pub mod __private {
         for (_, _, k, _) in parts {
             keys.extend_from_slice(k);
         }
-        TwString { classes: pieces.concat(), keys }
+        TwString { classes: Cow::Owned(pieces.concat()), keys: Cow::Owned(keys) }
     }
 
     /// Length of `parts` joined by single spaces, empty parts skipped.
