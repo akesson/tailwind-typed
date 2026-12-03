@@ -44,12 +44,23 @@ pub struct Manifest {
     /// Legacy classes accepted in `tw!` literals (config `allow_legacy_classes`).
     #[serde(default)]
     pub legacy_classes: HashSet<String>,
+    /// The config the manifest was generated from: its path relative to the
+    /// manifest, and the fields the manifest depends on as they were (`null`
+    /// when unset). Other fields (`lint`, `inline`) don't make it stale.
+    #[serde(default)]
+    pub config: Option<ConfigInput>,
     /// Project files the manifest was generated from, relative to the manifest
     /// (`/`-separated), with their [`content_hash`] at generation time.
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,
     #[serde(skip)]
     sample_signatures: std::sync::OnceLock<Vec<u64>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ConfigInput {
+    pub path: String,
+    pub fields: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -171,15 +182,27 @@ impl Manifest {
         &self.prop_sets[set as usize]
     }
 
-    /// Inputs whose content changed since the manifest was generated, given
-    /// the manifest's directory. Missing files are not reported: a legacy
-    /// stylesheet may be a build output that doesn't exist yet.
+    /// Every file the manifest was generated from (the config and the
+    /// inputs), relative to the manifest's directory.
+    pub fn input_paths(&self) -> impl Iterator<Item = &str> {
+        self.config.iter().map(|c| c.path.as_str()).chain(self.inputs.keys().map(String::as_str))
+    }
+
+    /// Inputs that changed since the manifest was generated (for the config,
+    /// one of its recorded fields), given the manifest's directory. Missing
+    /// files are not reported: a legacy stylesheet may be a build output that
+    /// doesn't exist yet.
     pub fn stale_inputs(&self, dir: &std::path::Path) -> Vec<&str> {
-        self.inputs
+        let config = self.config.iter().filter(|c| {
+            let Ok(text) = std::fs::read_to_string(dir.join(&c.path)) else { return false };
+            let Ok(serde_json::Value::Object(now)) = serde_json::from_str(&text) else { return true };
+            c.fields.iter().any(|(k, v)| now.get(k).unwrap_or(&serde_json::Value::Null) != v)
+        });
+        let files = self
+            .inputs
             .iter()
-            .filter(|(rel, hash)| std::fs::read(dir.join(rel)).is_ok_and(|b| content_hash(&b) != **hash))
-            .map(|(rel, _)| rel.as_str())
-            .collect()
+            .filter(|(rel, hash)| std::fs::read(dir.join(rel)).is_ok_and(|b| content_hash(&b) != **hash));
+        config.map(|c| c.path.as_str()).chain(files.map(|(rel, _)| rel.as_str())).collect()
     }
 }
 

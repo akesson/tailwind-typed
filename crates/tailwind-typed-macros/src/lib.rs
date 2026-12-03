@@ -254,9 +254,9 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     let span = lit.span();
     let (let_vars, let_exprs): (Vec<_>, Vec<_>) = lets.into_iter().unzip();
     let checks = conflict_checks(&parts, &literal, span);
-    // The string: literal pieces (`{{` unescaped) and parts, in order.
-    let pieces: Vec<String> = parsed.pieces.iter().map(|p| p.replace("{{", "{").replace("}}", "}")).collect();
-    let (first, rest) = pieces.split_first().expect("one more piece than placeholders");
+    // The string: literal pieces and parts, in order. Braces stay as written
+    // (`{{` too), so the classes are the ones Tailwind finds in the source.
+    let (first, rest) = parsed.pieces.split_first().expect("one more piece than placeholders");
     let strs: Vec<_> = (0..parts.len()).map(|i| format_ident!("__tw_s{i}")).collect();
     let p = quote!(::tailwind_typed::__private);
     let lit_entries = literal.iter().map(|k| {
@@ -667,7 +667,7 @@ fn track_manifest(m: &Loaded) -> proc_macro2::TokenStream {
     let dir = m.path.parent().map(PathBuf::from).unwrap_or_default();
     // Inputs that don't exist (a legacy stylesheet not built yet) can't be included.
     let paths = std::iter::once(m.path.clone())
-        .chain(m.inputs.keys().map(|rel| dir.join(rel)).filter(|p| p.is_file()))
+        .chain(m.input_paths().map(|rel| dir.join(rel)).filter(|p| p.is_file()))
         .map(|p| p.to_string_lossy().into_owned());
     quote! {
         #[allow(dead_code)]
@@ -747,7 +747,7 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
                 Some(Cached { path: path.clone(), mtime: modified, manifest, inputs: Vec::new(), stale: Vec::new() });
         }
         let c = cache.as_mut().expect("just filled");
-        let inputs: Vec<Option<SystemTime>> = c.manifest.inputs.keys().map(|rel| mtime(&dir.join(rel)).ok()).collect();
+        let inputs: Vec<Option<SystemTime>> = c.manifest.input_paths().map(|rel| mtime(&dir.join(rel)).ok()).collect();
         if inputs != c.inputs {
             c.stale = c.manifest.stale_inputs(&dir).into_iter().map(str::to_string).collect();
             c.inputs = inputs;

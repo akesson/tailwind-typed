@@ -52,8 +52,10 @@ const track = (file) => {
   const abs = path.resolve(file)
   if (!abs.split(path.sep).includes('node_modules') && abs !== inlinePath) inputs.add(abs)
 }
-track(configPath)
 track(inputPath)
+// The config fields the manifest is derived from (`lint` or `inline` don't
+// change it), recorded as they are; the macro compares them with the config.
+const CONFIG_FIELDS = ['input', 'legacy', 'bans', 'extra_vars', 'allow_collisions', 'allow_legacy_classes', 'tailwind_version']
 
 // `@import "pkg"` / `@plugin "pkg"` resolve from the importing file, like a bundler.
 const requireFrom = (base) => createRequire(path.join(base, 'noop.js'))
@@ -62,6 +64,10 @@ const resolveFrom = (id, base) =>
 function resolveCss(id, base) {
   if (id === 'tailwindcss') return require.resolve('tailwindcss/index.css')
   if (id.startsWith('tailwindcss/')) return require.resolve(id)
+  // `@import "theme.css"` is a file next to the importer when there is one
+  // (like Tailwind's own resolver, which prefers relative paths for CSS).
+  const relative = path.resolve(base, id)
+  if (fs.statSync(relative, { throwIfNoEntry: false })?.isFile()) return relative
   // A bare package name: its `style` entry, if it has one.
   const [scope, name] = id.split('/')
   if (id === (id.startsWith('@') ? `${scope}/${name}` : scope) && !id.startsWith('.')) {
@@ -554,11 +560,12 @@ const manifest = {
   emission,
   // Legacy classes accepted in tw! literals (`"allow_legacy_classes": true`), when Tailwind doesn't know them.
   legacy_classes: config.allow_legacy_classes ? legacyClasses.filter((c) => classes[c] === undefined) : [],
+  // The config (relative to the manifest) and its fields the manifest is derived from (null when unset).
+  config: { path: relToManifest(configPath), fields: Object.fromEntries(CONFIG_FIELDS.map((k) => [k, config[k] ?? null])) },
   // Project files this manifest is derived from (relative to the manifest, `/`-separated) → content hash.
-  // The macro reports a stale manifest when one of them changed.
-  inputs: Object.fromEntries([...inputs].map((f) => [
-    path.relative(path.dirname(outPath), f).split(path.sep).join('/'), contentHash(f),
-  ]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+  // The macro reports a stale manifest when one of them (or a config field above) changed.
+  inputs: Object.fromEntries([...inputs].map((f) => [relToManifest(f), contentHash(f)])
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
 }
 const out = stringify(manifest)
 if (flags.has('--check')) {
@@ -577,6 +584,10 @@ if (flags.has('--check')) {
 }
 
 // One entry per line in every top-level map and list, so a regenerated manifest diffs and merges line by line.
+function relToManifest(file) {
+  return path.relative(path.dirname(outPath), file).split(path.sep).join('/')
+}
+
 function stringify(m) {
   const entries = Object.entries(m).map(([k, v]) => {
     const key = JSON.stringify(k)

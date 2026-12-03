@@ -12,3 +12,6 @@ serde_json.workspace = true
 # `tails`: the class-list expressions `tw_fmt!` arguments can evaluate to,
 # shared by the macro and cargo-tw.
 syn = { workspace = true, optional = true }
+
+[dev-dependencies]
+quote.workspace = true

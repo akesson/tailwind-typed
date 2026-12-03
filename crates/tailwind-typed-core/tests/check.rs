@@ -202,6 +202,29 @@ fn fixture_inputs_are_not_stale() {
     assert_eq!(manifest().stale_inputs(dir), Vec::<&str>::new());
 }
 
+/// Only the config fields the manifest is derived from make it stale.
+#[test]
+fn config_staleness_is_per_field() {
+    let dir = std::env::temp_dir().join(format!("tw-config-stale-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let m = manifest();
+    let config = m.config.as_ref().expect("the fixture records its config");
+    let mut fields = config.fields.clone();
+    fields.retain(|_, v| !v.is_null());
+    let write = |extra: &[(&str, serde_json::Value)]| {
+        let mut f = fields.clone();
+        f.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        std::fs::write(dir.join(&config.path), serde_json::Value::Object(f).to_string()).unwrap();
+    };
+    write(&[]);
+    assert_eq!(m.stale_inputs(&dir), Vec::<&str>::new());
+    write(&[("lint", true.into()), ("inline", "x.txt".into())]);
+    assert_eq!(m.stale_inputs(&dir), Vec::<&str>::new());
+    write(&[("legacy", serde_json::json!(["other.css"]))]);
+    assert_eq!(m.stale_inputs(&dir), [config.path.as_str()]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn content_hash_ignores_line_endings() {
     use tailwind_typed_core::content_hash;

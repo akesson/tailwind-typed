@@ -35,6 +35,10 @@ fn main() {
     assert_eq!(button(full), "flex items-center w-full");
     assert_eq!(tw_fmt!("p-2 {}", if !full { "w-full" }), "p-2 ");
     assert_eq!(tw_fmt!("p-2 {}", if full { "w-full" }), "p-2 w-full");
+    // one `else`-less `if` makes every branch optional
+    assert_eq!(tw_fmt!("p-2 {}", if !full { "w-full" } else if full { "w-4" }), "p-2 w-4");
+    let pick = |n: u8| tw_fmt!("p-2 {}", match n { 0 => if full { "w-full" }, 1 => None, _ => "w-4" });
+    assert_eq!([pick(0), pick(1), pick(2)].map(String::from), ["p-2 w-full", "p-2 ", "p-2 w-4"]);
     assert_eq!(tw_fmt!("p-2 {}", full.then_some("w-full")), "p-2 w-full");
     assert_eq!(tw_fmt!("p-2 {}", full.then(|| "w-full")), "p-2 w-full");
     assert_eq!(tw_fmt!("p-2 {}", Some("w-full")), "p-2 w-full");
@@ -67,4 +71,10 @@ fn main() {
     // group / peer markers
     let _ = tw!("group flex group-focus:p-2");
     let _ = tw!("peer/email peer-checked/email:flex");
+
+    // braces inside a class are characters of it, written as Tailwind sees them
+    assert_eq!(tw!("content-['{'] p-2"), "content-['{'] p-2");
+    let x = tw!("flex");
+    assert_eq!(tw_fmt!("content-['}'] {x}"), "content-['}'] flex");
+    assert_eq!(tw_fmt!("{x} content-['{{']"), "flex content-['{{']");
 }

@@ -49,7 +49,8 @@ rsx! {
   Placeholders may be any expression (`{item.bg_class()}`), `{}`/`{0}` take arguments as in `format!`.
   String literals count as class lists where the expression can evaluate to them: an `if`/`match`
   branch, a block's last expression, `Some(…)`, `.then_some(…)`, `.then(|| …)`. An `if` without `else`
-  becomes an `Option` (`None` when the condition is false). Inside the format string itself such an expression needs a
+  makes the whole expression an `Option` (`None` when no branch applies), so it can sit in an
+  `else if` chain or a `match` arm next to plain branches. Inside the format string itself such an expression needs a
   raw string (`tw_fmt!(r#"{if full { "w-full" } else { "" }}"#)`); an argument reads better.
 
 **Conflicts across parts.** `tw_fmt!` also checks the literal against the parts, and parts against
@@ -134,8 +135,8 @@ Nothing is a hand-written table. `generator/tw-manifest.mjs` loads the Tailwind 
   classes outside `tw!`. Adding or removing the last such spelling makes it stale.
 
 All of it goes into a checked-in `tw-manifest.json`, one entry per line so it diffs and merges. It
-also records a hash of every project file it was derived from (the config, the input CSS and what it
-imports, plugins, the legacy CSS). When one of them changes, the macro fails with
+also records a hash of every project file it was derived from (the input CSS and what it imports,
+plugins, the legacy CSS) and the config fields it was generated from (not `lint` or `inline`). When one of them changes, the macro fails with
 `` tw-manifest.json is stale: app/tailwind.css changed since it was generated; regenerate it with `cargo tw manifest` ``
 instead of answering from outdated facts, and cargo rebuilds the crates that use the macros when
 those files change.
@@ -217,7 +218,8 @@ string literals in `tw_fmt!` argument branches count as class literals.
   classes, and nothing for words in legacy class strings (no new emission hazards). The trade-off:
   the file must be regenerated whenever a literal changes (`cargo tw inline --check` in CI), and
   classes passed through `unchecked(…)` are no longer generated.
-- **lint** finds the string right after `class:` (rsx attributes). `class: "{x} p-2"` (rsx formatting)
+- **lint** finds the string right after `class:` in an element (`div { … }`); a component's `class`
+  prop (`Card { class: "…" }`) may take a plain string, so it is left out. `class: "{x} p-2"` (rsx formatting)
   counts too: move it to `tw_fmt!`.
 - **migrate** rewrites `class: "flex p-2"` to `class: tw!("flex p-2")` and adds `use tailwind_typed::tw;`
   where missing. Strings that fail the check (legacy classes, typos) or use rsx formatting are listed
@@ -266,6 +268,8 @@ opt-level = 3
   placeholders (see above); the `TwVariant` check only runs in a full build. Other parts are checked
   at runtime, in debug builds only, and only on the values that actually occur.
 - `tw!` placeholders must be consts a `const` item can name: not `Self::X` or a generic `T::X`.
+- `{` and `}` start and end placeholders. A brace inside a class (`content-['{']`) is a character
+  of it, and `{{`/`}}` stay as written: the class is the one Tailwind finds in the source.
 - The manifest isn't embedded anywhere. An unused function's `include_bytes!` only makes cargo
   rebuild when it changes. Measured: 200 `tw!` calls add 34 KB to a debug rlib and nothing to the
   native or wasm binary.

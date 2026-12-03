@@ -6,28 +6,33 @@
 use syn::Expr;
 
 /// Calls `leaf` on every expression in tail position of `e`. An `if` without
-/// `else` becomes `if c { Some(x) } else { None }`, so its branch can be a
-/// class list (`if full { "w-full" }`).
+/// `else` makes the whole expression an `Option`: every other tail becomes
+/// `Some(tail)` and the `if` gets `else { None }`, so a branch can be a class
+/// list (`if full { "w-full" }`, `if a { "x" } else if b { "y" }`).
 pub fn visit(e: &mut Expr, leaf: &mut dyn FnMut(&mut Expr)) {
+    let optional = has_bare_if(e);
+    walk(e, optional, leaf);
+}
+
+fn walk(e: &mut Expr, optional: bool, leaf: &mut dyn FnMut(&mut Expr)) {
     match e {
         Expr::If(i) => {
-            block(&mut i.then_branch, leaf);
+            block(&mut i.then_branch, optional, leaf);
             match &mut i.else_branch {
-                Some((_, els)) => visit(els, leaf),
-                None => {
-                    if let Some(syn::Stmt::Expr(tail, None)) = i.then_branch.stmts.last_mut() {
-                        *tail = syn::parse_quote!(::core::option::Option::Some(#tail));
-                        i.else_branch =
-                            Some((Default::default(), Box::new(syn::parse_quote!({ ::core::option::Option::None }))));
-                    }
+                Some((_, els)) => walk(els, optional, leaf),
+                None if tail(&i.then_branch).is_some() => {
+                    i.else_branch =
+                        Some((Default::default(), Box::new(syn::parse_quote!({ ::core::option::Option::None }))))
                 }
+                None => {}
             }
         }
-        Expr::Match(m) => m.arms.iter_mut().for_each(|a| visit(&mut a.body, leaf)),
-        Expr::Block(b) => block(&mut b.block, leaf),
-        Expr::Paren(p) => visit(&mut p.expr, leaf),
-        Expr::Group(g) => visit(&mut g.expr, leaf),
-        Expr::Reference(r) => visit(&mut r.expr, leaf),
+        Expr::Match(m) => m.arms.iter_mut().for_each(|a| walk(&mut a.body, optional, leaf)),
+        Expr::Block(b) => block(&mut b.block, optional, leaf),
+        Expr::Paren(p) => walk(&mut p.expr, optional, leaf),
+        Expr::Group(g) => walk(&mut g.expr, optional, leaf),
+        Expr::Reference(r) => walk(&mut r.expr, optional, leaf),
+        // Already an `Option`; what it holds is a tail of its own.
         Expr::Call(c) if c.args.len() == 1 && matches!(&*c.func, Expr::Path(p) if p.path.is_ident("Some")) => {
             visit(&mut c.args[0], leaf)
         }
@@ -36,13 +41,43 @@ pub fn visit(e: &mut Expr, leaf: &mut dyn FnMut(&mut Expr)) {
             Expr::Closure(c) => visit(&mut c.body, leaf),
             other => leaf(other),
         },
-        other => leaf(other),
+        Expr::Path(p) if p.path.is_ident("None") => leaf(e),
+        other => {
+            leaf(other);
+            if optional {
+                *other = syn::parse_quote!(::core::option::Option::Some(#other));
+            }
+        }
     }
 }
 
-fn block(b: &mut syn::Block, leaf: &mut dyn FnMut(&mut Expr)) {
+fn block(b: &mut syn::Block, optional: bool, leaf: &mut dyn FnMut(&mut Expr)) {
     if let Some(syn::Stmt::Expr(tail, None)) = b.stmts.last_mut() {
-        visit(tail, leaf)
+        walk(tail, optional, leaf)
+    }
+}
+
+fn tail(b: &syn::Block) -> Option<&Expr> {
+    match b.stmts.last() {
+        Some(syn::Stmt::Expr(tail, None)) => Some(tail),
+        _ => None,
+    }
+}
+
+/// Whether an `if` among `e`'s branches (not inside a `Some(…)`) has a value
+/// but no `else`.
+fn has_bare_if(e: &Expr) -> bool {
+    match e {
+        Expr::If(i) => match &i.else_branch {
+            None => tail(&i.then_branch).is_some(),
+            Some((_, els)) => tail(&i.then_branch).is_some_and(has_bare_if) || has_bare_if(els),
+        },
+        Expr::Match(m) => m.arms.iter().any(|a| has_bare_if(&a.body)),
+        Expr::Block(b) => tail(&b.block).is_some_and(has_bare_if),
+        Expr::Paren(p) => has_bare_if(&p.expr),
+        Expr::Group(g) => has_bare_if(&g.expr),
+        Expr::Reference(r) => has_bare_if(&r.expr),
+        _ => false,
     }
 }
 
@@ -60,6 +95,38 @@ pub fn literals(e: &Expr) -> Vec<syn::LitStr> {
 #[cfg(test)]
 mod tests {
     use super::literals;
+    use quote::ToTokens;
+
+    #[test]
+    fn bare_if_makes_every_branch_optional() {
+        let mut e: syn::Expr = syn::parse_quote!(match s {
+            A =>
+                if a {
+                    "a"
+                } else if b {
+                    X
+                },
+            B => None,
+            C => x.then_some("c"),
+            D => "d",
+        });
+        super::visit(&mut e, &mut |_| {});
+        let got = e.to_token_stream().to_string().replace(":: core :: option :: Option :: ", "");
+        let want: syn::Expr = syn::parse_quote!(match s {
+            A =>
+                if a {
+                    Some("a")
+                } else if b {
+                    Some(X)
+                } else {
+                    None
+                },
+            B => None,
+            C => x.then_some("c"),
+            D => Some("d"),
+        });
+        assert_eq!(got, want.to_token_stream().to_string());
+    }
 
     #[test]
     fn finds_tail_literals() {

@@ -20111,9 +20111,12 @@
   "whitespace-nowrap": "Tailwind's `.whitespace-nowrap` rule also styles legacy elements: `.whitespace-nowrap` (gets `white-space: nowrap`). Already emitted, because the sources spell it outside tw!"
 },
 "legacy_classes": [],
+"config": {
+  "path": "tailwind-typed.json",
+  "fields": {"input":"tailwind.css","legacy":["legacy.css"],"bans":{"variants":{"hover":"use [&:hover]: for parity with legacy hover rules"},"utilities":{"font-bold":"the design system has no bold"}},"extra_vars":["--inline-*"],"allow_collisions":null,"allow_legacy_classes":null,"tailwind_version":"4.1.5"}
+},
 "inputs": {
   "legacy.css": "8955804e",
-  "tailwind-typed.json": "97e4ac25",
   "tailwind.css": "5e812fe1"
 }
 }

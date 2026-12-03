@@ -95,14 +95,27 @@ pub(crate) fn read_config(config: &Path) -> Result<serde_json::Value, String> {
     serde_json::from_str(&std::fs::read_to_string(config).map_err(at(config))?).map_err(at(config))
 }
 
-/// The manifest the config writes, if it exists.
+/// The manifest the config writes, if it exists; an error if it is stale (as
+/// `tw!` would report).
 fn load_manifest(config: &Path, root: &Path) -> Result<Option<tailwind_typed_core::Manifest>, String> {
     let cfg = read_config(config)?;
-    let path = root.join(cfg.get("manifest").and_then(|v| v.as_str()).unwrap_or("tw-manifest.json"));
-    match std::fs::read_to_string(&path) {
-        Ok(json) => tailwind_typed_core::Manifest::from_json(&json).map(Some).map_err(at(&path)),
-        Err(_) => Ok(None),
+    let rel = cfg.get("manifest").and_then(|v| v.as_str()).unwrap_or(tailwind_typed_core::MANIFEST_FILE);
+    // `~/…` as the generator reads it.
+    let path = match (rel.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => root.join(rel),
+    };
+    let Ok(json) = std::fs::read_to_string(&path) else { return Ok(None) };
+    let manifest = tailwind_typed_core::Manifest::from_json(&json).map_err(at(&path))?;
+    let stale = manifest.stale_inputs(path.parent().unwrap_or(root));
+    if !stale.is_empty() {
+        return Err(format!(
+            "{} is stale: {} changed since it was generated; regenerate it with `cargo tw manifest`",
+            path.display(),
+            stale.join(", ")
+        ));
     }
+    Ok(Some(manifest))
 }
 
 fn find_config() -> Result<PathBuf, String> {
@@ -478,9 +491,9 @@ fn migrate(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
         for (range, new) in edits.iter().rev() {
             out.replace_range(range.clone(), new);
         }
-        // Inner attributes come before every edit, so the offset holds in `out`.
-        if let Some(at) = tw_import_at(&src) {
-            out.insert_str(at, "use tailwind_typed::tw;\n");
+        // The import goes before every edit, so its offset holds in `out`.
+        if let Some((at, line)) = tw_import_at(&src) {
+            out.insert_str(at, line);
         }
         std::fs::write(&path, out).map_err(at(&path))?;
         println!("wrapped {} class string(s) in {}", edits.len(), rel(root, &path));
@@ -489,10 +502,11 @@ fn migrate(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
     Ok(!(check && wrapped > 0))
 }
 
-/// Where `use tailwind_typed::tw;` goes in `src` (the line after its inner
-/// attributes and `//!` docs), or `None` if `src` already brings `tw` into
-/// scope (`use tailwind_typed::tw;`, `{tw, Tw}`, a glob) or doesn't parse.
-fn tw_import_at(src: &str) -> Option<usize> {
+/// The `use tailwind_typed::tw;` line to insert into `src`, and where: after
+/// its shebang, inner attributes and `//!` docs, before any class string. `None`
+/// if `src` already brings `tw` into scope (`use tailwind_typed::tw;`,
+/// `{tw, Tw}`, a glob) or doesn't parse.
+fn tw_import_at(src: &str) -> Option<(usize, &'static str)> {
     use syn::spanned::Spanned;
     fn names_tw(t: &syn::UseTree, under: bool) -> bool {
         match t {
@@ -503,22 +517,28 @@ fn tw_import_at(src: &str) -> Option<usize> {
             syn::UseTree::Group(g) => g.items.iter().any(|i| names_tw(i, under)),
         }
     }
+    const USE: &str = "use tailwind_typed::tw;\n";
     let file = syn::parse_file(src).ok()?;
     if file.items.iter().any(|i| matches!(i, syn::Item::Use(u) if names_tw(&u.tree, false))) {
         return None;
     }
-    let end = file.attrs.iter().map(|a| a.span().byte_range().end).max().unwrap_or(0);
-    if end == 0 {
-        return Some(0);
-    }
-    // `parse_file` strips a BOM and a shebang line: its offsets start after them.
-    let mut offset = if src.starts_with('\u{feff}') { 3 } else { 0 };
-    let rest = &src[offset..];
-    if rest.starts_with("#!") && !rest.starts_with("#![") {
-        offset += rest.find('\n').unwrap_or(rest.len());
-    }
+    // `parse_file` strips a BOM and a shebang line (up to its newline): its
+    // offsets start after them.
+    let bom = if src.starts_with('\u{feff}') { 3 } else { 0 };
+    let rest = &src[bom..];
+    let shebang = rest.starts_with("#!") && !rest.starts_with("#![");
+    let offset = bom + if shebang { rest.find('\n').unwrap_or(rest.len()) } else { 0 };
+    let Some(end) = file.attrs.iter().map(|a| a.span().byte_range().end).max() else {
+        return Some(if shebang { ((offset + 1).min(src.len()), USE) } else { (bom, USE) });
+    };
     let end = (end + offset).min(src.len());
-    Some(src[end..].find('\n').map_or(src.len(), |n| end + n + 1))
+    let line_end = src[end..].find('\n').map_or(src.len(), |n| end + n);
+    if src[end..line_end].trim().is_empty() {
+        Some(((line_end + 1).min(src.len()), USE))
+    } else {
+        // Code on the attribute's line: break the line right after it.
+        Some((end, "\nuse tailwind_typed::tw;\n"))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -606,14 +626,26 @@ mod tests {
         assert_eq!(tw_import_at("use tailwind_typed::tw;"), None);
         assert_eq!(tw_import_at("use tailwind_typed::{tw_fmt, tw, Tw};"), None);
         assert_eq!(tw_import_at("use tailwind_typed::*;"), None);
-        assert_eq!(tw_import_at("use tailwind_typed::{tw_fmt, Tw};"), Some(0));
-        assert_eq!(tw_import_at("use other::tw;"), Some(0));
+        assert_eq!(tw_import_at("use tailwind_typed::{tw_fmt, Tw};").map(|x| x.0), Some(0));
+        assert_eq!(tw_import_at("use other::tw;").map(|x| x.0), Some(0));
     }
 
     #[test]
     fn use_goes_after_inner_attributes() {
         let src = "//! Docs.\n//! More.\n#![allow(x, y = \"]\")]\n\nuse a::b;\n";
-        assert_eq!(&src[tw_import_at(src).unwrap()..], "\nuse a::b;\n");
+        assert_eq!(&src[tw_import_at(src).unwrap().0..], "\nuse a::b;\n");
+        let insert = |src: &str| {
+            let (at, line) = tw_import_at(src).unwrap();
+            format!("{}{line}{}", &src[..at], &src[at..])
+        };
+        assert_eq!(insert("fn f() {}"), "use tailwind_typed::tw;\nfn f() {}");
+        assert_eq!(insert("\u{feff}fn f() {}"), "\u{feff}use tailwind_typed::tw;\nfn f() {}");
+        assert_eq!(insert("#!/usr/bin/env x\nfn f() {}"), "#!/usr/bin/env x\nuse tailwind_typed::tw;\nfn f() {}");
+        assert_eq!(
+            insert("#!/usr/bin/env x\n#![allow(x)]\nfn f() {}"),
+            "#!/usr/bin/env x\n#![allow(x)]\nuse tailwind_typed::tw;\nfn f() {}"
+        );
+        assert_eq!(insert("#![allow(x)] fn f() {}"), "#![allow(x)]\nuse tailwind_typed::tw;\n fn f() {}");
     }
 
     #[test]

@@ -112,24 +112,26 @@ pub fn split_delimiters(token: &str) -> (&str, &str, &str) {
     (&token[..open], &token[open..token.len() - close], &token[token.len() - close..])
 }
 
-/// Byte ranges (quotes included) of the plain strings after `class:` in rsx
-/// (`div { class: "flex p-2" }`), class lists nothing checks; and the byte
-/// offsets of `unchecked(` calls.
+/// Byte ranges (quotes included) of the plain strings after `class:` in an
+/// rsx element (`div { class: "flex p-2" }`), class lists nothing checks; and
+/// the byte offsets of `unchecked(` calls. A component's `class` prop
+/// (`Card { class: "…" }`) is left out: it may take a plain string.
 pub fn raw_classes(src: &str) -> Result<(Vec<Range<usize>>, Vec<usize>), String> {
     let stream: TokenStream = src.parse().map_err(|e| format!("{e:?}"))?;
     let (mut raw, mut unchecked) = (Vec::new(), Vec::new());
-    walk_raw(stream, true, &mut raw, &mut unchecked);
+    walk_raw(stream, false, &mut raw, &mut unchecked);
     raw.sort_by_key(|r| r.start);
     unchecked.sort();
     Ok((raw, unchecked))
 }
 
-fn walk_raw(stream: TokenStream, attrs: bool, raw: &mut Vec<Range<usize>>, unchecked: &mut Vec<usize>) {
+/// `element`: `stream` is the body of an rsx element.
+fn walk_raw(stream: TokenStream, element: bool, raw: &mut Vec<Range<usize>>, unchecked: &mut Vec<usize>) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     for (i, t) in tokens.iter().enumerate() {
         match t {
-            TokenTree::Ident(id) if attrs && id == "class" => {
-                // `class: "…"`, but not `class::x` or `"class"`.
+            TokenTree::Ident(id) if element && id == "class" => {
+                // `class: "…"`, but not `class::x`.
                 let colon = matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == proc_macro2::Spacing::Alone);
                 let prev_colon = i > 0 && matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == ':');
                 if let (true, false, Some(TokenTree::Literal(lit))) = (colon, prev_colon, tokens.get(i + 2)) {
@@ -145,12 +147,13 @@ fn walk_raw(stream: TokenStream, attrs: bool, raw: &mut Vec<Range<usize>>, unche
             }
             _ => {}
         }
-        // A tw!/tw_fmt! call's own strings are not raw class attributes.
         if let TokenTree::Group(g) = t {
-            let after_tw_macro = i >= 2
-                && matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == '!')
-                && matches!(&tokens[i - 2], TokenTree::Ident(id) if id == "tw" || id == "tw_fmt");
-            walk_raw(g.stream(), attrs && !after_tw_macro, raw, unchecked);
+            // `div { … }`: braces after a lowercase name (an element, not a
+            // component, a struct literal or a macro call's `tw!{…}`).
+            let body = g.delimiter() == Delimiter::Brace
+                && i > 0
+                && matches!(&tokens[i - 1], TokenTree::Ident(id) if id.to_string().starts_with(|c: char| c.is_ascii_lowercase()));
+            walk_raw(g.stream(), body, raw, unchecked);
         }
     }
 }
@@ -199,7 +202,9 @@ fn f() {
 rsx! {
     div { class: "flex p-2", span { class: tw!("p-2"), "class: no" } }
     div { class: tw_fmt!("{}", unchecked(&c)) }
+    Card { class: "a component prop" }
 }
+let c = Config { class: "a struct field" };
 fn g(x: &C) { let _ = x.class::<u8>(); }
 "#;
         let (raw, unchecked) = raw_classes(src).unwrap();
