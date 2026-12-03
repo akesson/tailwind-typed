@@ -21,8 +21,9 @@
 //! - `tw_fmt!("…")` checks its literal classes and expands to a [`TwString`].
 //!   Every `{…}` must be a checked class list ([`TwClasses`]): a [`Tw`], a
 //!   [`TwString`], a `TwVariant` enum, a string literal (also in `if`/`match`
-//!   branches), an `Option` of those, or [`unchecked`] for a string built
-//!   elsewhere. Conflicts between the parts are compile errors where the
+//!   branches), an `Option` of those, your own type implementing
+//!   [`TwClasses`] (classes computed from its data), or [`unchecked`] for a
+//!   string built elsewhere. Conflicts between the parts are compile errors where the
 //!   classes are known at compile time, and debug-build panics otherwise.
 //!
 //! A class fails to compile when it:
@@ -41,6 +42,7 @@
 //! looks for that file in the compiling crate's directory and its parents,
 //! or at `$TAILWIND_TYPED_MANIFEST`.
 
+use std::borrow::Cow;
 use std::fmt;
 
 pub use tailwind_typed_macros::{tw, tw_fmt, TwVariant};
@@ -200,12 +202,33 @@ impl PartialEq<String> for TwString {
     }
 }
 
-/// What a `tw_fmt!` placeholder accepts.
+/// A checked class list: what a `tw_fmt!` placeholder accepts.
+///
+/// Implement it for your own types to compute classes from their data. The
+/// classes stay checked, because only the macros (and [`unchecked`]) create a
+/// [`TwString`]:
+///
+/// ```ignore
+/// struct Button { size: Size, full: bool }
+///
+/// impl TwClasses for Button {
+///     fn tw(&self) -> TwString {
+///         tw_fmt!("inline-flex {self.size} {}", self.full.then_some("w-full"))
+///     }
+/// }
+///
+/// tw_fmt!("{button} mt-2")            // a placeholder
+/// rsx! { button { class: button.tw() } }
+/// ```
+///
+/// Conflicts between such a value and the rest of a `tw_fmt!` depend on its
+/// data, so they are checked at runtime (debug builds).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a checked class list",
     label = "a tw_fmt! placeholder must be a checked class list",
     note = "use a string literal, tw!(\"…\"), a #[derive(TwVariant)] enum, a TwString from tw_fmt!, \
-            an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere"
+            an Option of those, or tailwind_typed::unchecked(…) for a class string built elsewhere; \
+            or implement TwClasses for your type"
 )]
 pub trait TwClasses {
     /// Conflict keys of every value this type can hold, if the type alone
@@ -213,59 +236,54 @@ pub trait TwClasses {
     #[doc(hidden)]
     const __TW_ALTS: Option<&'static [&'static [u64]]> = None;
 
-    /// The class string.
-    fn tw_str(&self) -> &str;
+    /// The classes.
+    fn tw(&self) -> TwString;
 
-    /// Conflict keys of this value's classes, for the debug-build runtime
-    /// check of `tw_fmt!` parts whose classes are only known at runtime.
+    /// The classes and their conflict keys (for the debug-build runtime
+    /// check), borrowed where the value already holds them.
     #[doc(hidden)]
-    fn __tw_rt_keys(&self) -> &[u64] {
-        &[]
-    }
-
-    /// Both, for `tw_fmt!`.
-    #[doc(hidden)]
-    fn __tw_part(&self) -> (&str, &[u64]) {
-        (self.tw_str(), self.__tw_rt_keys())
+    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+        let TwString { classes, keys } = self.tw();
+        (Cow::Owned(classes), Cow::Owned(keys))
     }
 }
 
 impl TwClasses for Tw {
-    fn tw_str(&self) -> &str {
-        self.classes
+    fn tw(&self) -> TwString {
+        TwString::from(*self)
     }
-    fn __tw_rt_keys(&self) -> &[u64] {
-        self.keys
+    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+        (Cow::Borrowed(self.classes), Cow::Borrowed(self.keys))
     }
 }
 
 impl TwClasses for TwString {
-    fn tw_str(&self) -> &str {
-        &self.classes
+    fn tw(&self) -> TwString {
+        self.clone()
     }
-    fn __tw_rt_keys(&self) -> &[u64] {
-        &self.keys
+    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+        (Cow::Borrowed(&self.classes), Cow::Borrowed(&self.keys))
     }
 }
 
 impl<T: TwClasses + ?Sized> TwClasses for &T {
     const __TW_ALTS: Option<&'static [&'static [u64]]> = T::__TW_ALTS;
-    fn tw_str(&self) -> &str {
-        (**self).tw_str()
+    fn tw(&self) -> TwString {
+        (**self).tw()
     }
-    fn __tw_rt_keys(&self) -> &[u64] {
-        (**self).__tw_rt_keys()
+    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+        (**self).__tw_part()
     }
 }
 
 /// `None` contributes no classes: `tw_fmt!("{BASE} {}", full.then_some(W_FULL))`.
 impl<T: TwClasses> TwClasses for Option<T> {
     const __TW_ALTS: Option<&'static [&'static [u64]]> = T::__TW_ALTS;
-    fn tw_str(&self) -> &str {
-        self.as_ref().map_or("", T::tw_str)
+    fn tw(&self) -> TwString {
+        self.as_ref().map_or_else(TwString::default, T::tw)
     }
-    fn __tw_rt_keys(&self) -> &[u64] {
-        self.as_ref().map_or(&[], T::__tw_rt_keys)
+    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+        self.as_ref().map_or((Cow::Borrowed(""), Cow::Borrowed(&[])), T::__tw_part)
     }
 }
 
@@ -281,8 +299,11 @@ pub fn unchecked(classes: &str) -> Unchecked<'_> {
 }
 
 impl TwClasses for Unchecked<'_> {
-    fn tw_str(&self) -> &str {
-        self.0
+    fn tw(&self) -> TwString {
+        __private::concat(&[self.0])
+    }
+    fn __tw_part(&self) -> (Cow<'_, str>, Cow<'_, [u64]>) {
+        (Cow::Borrowed(self.0), Cow::Borrowed(&[]))
     }
 }
 
@@ -305,6 +326,7 @@ impl dioxus_core::IntoAttributeValue for TwString {
 pub mod __private {
     pub use crate::TwClasses;
     use crate::TwString;
+    pub use std::borrow::Cow;
 
     /// Ends a `tw_fmt!` in release builds: joins `pieces` (literal text and
     /// parts, in order).

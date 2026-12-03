@@ -1,0 +1,14 @@
+error[E0277]: the trait bound `TwString: From<&str>` is not satisfied
+ --> tests/ui/fail_forge.rs:8:31
+  |
+8 |         "not-a-class p-2 p-4".into()
+  |                               ^^^^ the trait `From<&str>` is not implemented for `TwString`
+  |
+help: the trait `From<&str>` is not implemented for `TwString`
+      but trait `From<Tw>` is implemented for it
+ --> src/lib.rs
+  |
+  | impl From<Tw> for TwString {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: for that trait implementation, expected `Tw`, found `&str`
+  = note: required for `&str` to implement `Into<TwString>`

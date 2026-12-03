@@ -48,3 +48,22 @@ fn no_conflict_passes() {
     let s = tw_fmt!("{0} p-2 {0}", width(false));
     assert_eq!(s, "w-4 p-2 w-4");
 }
+
+struct Card {
+    padded: bool,
+}
+
+impl tailwind_typed::TwClasses for Card {
+    fn tw(&self) -> TwString {
+        tw_fmt!("rounded {}", self.padded.then_some("p-2"))
+    }
+}
+
+#[test]
+#[should_panic(expected = "`p-4` conflicts with a class in `{card}` (`rounded p-2`)")]
+fn struct_value_is_checked_at_runtime() {
+    let card = Card { padded: false };
+    assert_eq!(tw_fmt!("p-4 {card}"), "p-4 rounded ");
+    let card = Card { padded: true };
+    let _ = tw_fmt!("p-4 {card}");
+}

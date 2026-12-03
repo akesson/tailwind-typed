@@ -265,14 +265,14 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     });
     let part_entries = parts.iter().zip(&strs).map(|(part, s)| {
         let (label, src) = (&part.label, part.src);
-        quote!((#label, #s.0, #s.1, #src))
+        quote!((#label, &*#s.0, &*#s.1, #src))
     });
     // Release builds only join: the runtime check and its tables are debug-only.
     quote_spanned!(span=> {
         #track
         #(let #let_vars = &(#let_exprs);)*
         #checks
-        let __tw_pieces: &[&str] = &[#first #(, #strs.0, #rest)*];
+        let __tw_pieces: &[&str] = &[#first #(, &*#strs.0, #rest)*];
         #[cfg(debug_assertions)]
         let __tw_out = #p::finish(__tw_pieces, &[#(#lit_entries),*], &[#(#part_entries),*]);
         #[cfg(not(debug_assertions))]
@@ -472,7 +472,7 @@ fn conflict_checks(parts: &[Part], literal: &[ClassKey], span: Span) -> proc_mac
         #item
         #block
         #[allow(non_snake_case)]
-        fn __tw_check<'a, #(#tys: ?Sized + #p::TwClasses),*>(#(#args: &'a #tys),*) -> [(&'a str, &'a [u64]); #n] {
+        fn __tw_check<'a, #(#tys: ?Sized + #p::TwClasses),*>(#(#args: &'a #tys),*) -> [(#p::Cow<'a, str>, #p::Cow<'a, [u64]>); #n] {
             #(const { #in_fn };)*
             [#(#p::TwClasses::__tw_part(#args)),*]
         }
@@ -623,11 +623,12 @@ pub fn derive_tw_variant(input: TokenStream) -> TokenStream {
         impl #impl_g ::tailwind_typed::TwClasses for #name #ty_g #where_g {
             const __TW_ALTS: ::core::option::Option<&'static [&'static [u64]]> =
                 ::core::option::Option::Some(&[#(#alts),*]);
-            fn tw_str(&self) -> &str {
-                self.tw().as_str()
+            fn tw(&self) -> ::tailwind_typed::TwString {
+                Self::tw(self).into()
             }
-            fn __tw_rt_keys(&self) -> &[u64] {
-                self.tw().__tw_keys()
+            fn __tw_part(&self) -> (::tailwind_typed::__private::Cow<'_, str>, ::tailwind_typed::__private::Cow<'_, [u64]>) {
+                use ::tailwind_typed::__private::Cow;
+                (Cow::Borrowed(self.__tw_str()), Cow::Borrowed(self.__tw_keys()))
             }
         }
     }
