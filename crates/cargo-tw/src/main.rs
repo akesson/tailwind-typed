@@ -109,8 +109,9 @@ fn line_of(src: &str, byte: usize) -> usize {
 /// The literal's text as runs of classes between `tw_fmt!` placeholders, with
 /// each placeholder's source text. `None` if it can't be edited as written
 /// (escape sequences, or a format string the macro would reject anyway).
-fn runs(content: &str, format: bool) -> Option<(Vec<&str>, Vec<&str>)> {
-    if content.contains('\\') {
+/// A raw string has no escapes: its `\` is a character.
+fn runs(content: &str, raw: bool, format: bool) -> Option<(Vec<&str>, Vec<&str>)> {
+    if !raw && content.contains('\\') {
         return None;
     }
     if !format {
@@ -150,7 +151,7 @@ fn fmt(config: &Path, root: &Path, check: bool) -> Result<bool, String> {
     for (fi, (_, src, lits)) in files.iter().enumerate() {
         for l in lits {
             let (open, content, close) = literals::split_delimiters(&src[l.start..l.end]);
-            match runs(content, l.format) {
+            match runs(content, open.starts_with('r'), l.format) {
                 Some((runs, placeholders)) => {
                     found.push((fi, l.start + open.len()..l.end - close.len(), runs, placeholders))
                 }
@@ -294,7 +295,11 @@ fn dead(config: &Path, root: &Path) -> Result<bool, String> {
                 }
             }
         }
-        for w in src.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
+        // Words as identifiers (`.card`, `classname(card)`), and as tokens
+        // of a class attribute or string (`w-1/2`, `md:flex`).
+        let ident = src.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+        let token = src.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'));
+        for w in ident.chain(token) {
             unused.remove(w);
         }
         if unused.is_empty() {
@@ -312,4 +317,15 @@ fn dead(config: &Path, root: &Path) -> Result<bool, String> {
         legacy.len()
     );
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runs;
+
+    #[test]
+    fn backslash_only_blocks_non_raw_literals() {
+        assert_eq!(runs(r"content-['\\'] p-2", false, false), None);
+        assert_eq!(runs(r"content-['\\'] p-2", true, false), Some((vec![r"content-['\\'] p-2"], vec![])));
+    }
 }

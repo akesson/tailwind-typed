@@ -108,7 +108,12 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
             .into();
     }
     let mut used = vec![false; args.len()];
-    let mut parts: Vec<(String, Expr)> = Vec::new(); // (label, expr) per placeholder
+    // (label, expr) per placeholder.
+    let mut parts: Vec<(String, Expr)> = Vec::new();
+    // Each part's variable: one per explicit argument, which (like `format!`)
+    // is evaluated once however many placeholders use it.
+    let mut vars: Vec<syn::Ident> = Vec::new();
+    let mut lets: Vec<(syn::Ident, Expr)> = Vec::new();
     let mut next = 0;
     for ph in &parsed.placeholders {
         let inner = ph.inner.trim();
@@ -121,21 +126,31 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
         } else {
             None
         };
-        let (label, expr) = if let Some(i) = arg_index {
+        let (label, expr, arg) = if let Some(i) = arg_index {
             let Some(a) = positional.get(i) else {
                 return fail(report(&lit, &value, &d(format!("no argument for `{}`", &value[ph.start..ph.end]))));
             };
-            used[i] = true;
-            (format!("argument {i}"), a.expr.clone())
+            (format!("argument {i}"), a.expr.clone(), Some(i))
         } else if let Some(i) = args.iter().position(|a| a.name.as_ref().is_some_and(|n| n == inner)) {
-            used[i] = true;
-            (inner.to_string(), args[i].expr.clone())
+            (inner.to_string(), args[i].expr.clone(), Some(i))
         } else {
             match syn::parse_str::<Expr>(inner) {
-                Ok(e) => (inner.to_string(), e),
+                Ok(e) => (inner.to_string(), e, None),
                 Err(e) => return fail(report(&lit, &value, &d(format!("not a Rust expression: {e}")))),
             }
         };
+        let var = match arg {
+            Some(i) => format_ident!("__tw_a{i}"),
+            None => format_ident!("__tw_v{}", parts.len()),
+        };
+        let first_use = match arg {
+            Some(i) => !std::mem::replace(&mut used[i], true),
+            None => true,
+        };
+        if first_use {
+            lets.push((var.clone(), expr.clone()));
+        }
+        vars.push(var);
         parts.push((label, expr));
     }
     if let Some(i) = used.iter().position(|u| !u) {
@@ -154,8 +169,7 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     };
     let track = track_manifest(&manifest);
     let span = lit.span();
-    let vars: Vec<_> = (0..parts.len()).map(|i| format_ident!("__tw_v{i}")).collect();
-    let exprs = parts.iter().map(|(_, e)| e);
+    let (let_vars, let_exprs): (Vec<_>, Vec<_>) = lets.into_iter().unzip();
     let checks = conflict_checks(&parts, &vars, &literal, span);
     // The string is assembled directly: literal pieces (`{{` unescaped) and parts, in order.
     let pieces: Vec<String> = parsed.pieces.iter().map(|p| p.replace("{{", "{").replace("}}", "}")).collect();
@@ -164,7 +178,7 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     let strs: Vec<_> = (0..parts.len()).map(|i| format_ident!("__tw_s{i}")).collect();
     quote_spanned!(span=> {
         #track
-        #(let #vars = &(#exprs);)*
+        #(let #let_vars = &(#let_exprs);)*
         #checks
         #(let #strs: &str = ::tailwind_typed::__private::TwClasses::tw_str(#vars);)*
         let mut __tw_s = ::std::string::String::with_capacity(#capacity #(+ #strs.len())*);

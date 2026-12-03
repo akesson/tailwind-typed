@@ -95,8 +95,7 @@ if (flags.has('--resolve')) {
   const lines = fs.readFileSync(0, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean)
   const out = {}
   for (const c of lines) { const d = decls(c); out[c] = d ? keysOf(d) : null }
-  process.stdout.write(JSON.stringify(out, null, 1) + '\n')
-  process.exit(0)
+  await emit(JSON.stringify(out, null, 1) + '\n')
 }
 
 if (flags.has('--order')) {
@@ -107,8 +106,7 @@ if (flags.has('--order')) {
       : a.order === null ? -1 : b.order === null ? 1
       : a.order < b.order ? -1 : 1)
     .map((x) => x.cls))
-  process.stdout.write(JSON.stringify(sorted) + '\n')
-  process.exit(0)
+  await emit(JSON.stringify(sorted) + '\n')
 }
 
 // ---------------------------------------------------------------------------
@@ -172,8 +170,7 @@ for (const file of config.legacy ?? []) {
 // before the expensive probing below.
 const legacyClasses = [...new Set([...legacySimple.keys(), ...legacyOther.keys()])].sort()
 if (flags.has('--legacy-classes')) {
-  process.stdout.write(JSON.stringify(legacyClasses) + '\n')
-  process.exit(0)
+  await emit(JSON.stringify(legacyClasses) + '\n')
 }
 
 const compiled = await compile(inputCss, loadOptions) // for its @source list
@@ -512,4 +509,10 @@ if (flags.has('--check')) {
     `${(out.length / 1024).toFixed(0)} KiB`)
 }
 
+// Writes `s` and exits once it is flushed: a pipe on macOS is written
+// asynchronously, and `process.exit` right after `write` truncates at 64 KiB.
+async function emit(s) {
+  await new Promise((resolve) => process.stdout.write(s, resolve))
+  process.exit(0)
+}
 function fail(msg) { console.error(`error: ${msg}`); process.exit(1) }
