@@ -9,6 +9,7 @@
 //! cargo tw migrate [--check]              wrap the rsx `class:` strings that pass the check in `tw!`
 //! cargo tw dead                           legacy CSS classes no source mentions (needs Node)
 //! cargo tw check                          every `--check` above, plus `lint` if enabled: for CI
+//! cargo tw install                        install the generator for the configured Tailwind (needs Node)
 //! ```
 //!
 //! All take `--config <tailwind-typed.json>`; by default the nearest one in the
@@ -34,6 +35,8 @@ commands:
   migrate [--check]              wrap the rsx `class:` strings that pass the check in `tw!`
   dead                           legacy CSS classes no source mentions (needs Node)
   check                          every `--check` above, plus `lint` if enabled: for CI
+  install                        install the generator for the configured Tailwind
+                                 into the user cache (needs Node), e.g. in a CI image
 
 options:
   --config <path>  the config to use; by default the nearest tailwind-typed.json
@@ -65,7 +68,7 @@ fn command_flags(cmd: &str) -> Option<&'static [&'static str]> {
         "init" => &["--input"],
         "manifest" => &["--check", "--report"],
         "fmt" | "inline" | "migrate" => &["--check"],
-        "lint" | "dead" | "check" => &[],
+        "lint" | "dead" | "check" | "install" => &[],
         _ => return None,
     })
 }
@@ -179,6 +182,10 @@ fn run(args: Args) -> Result<bool, String> {
         "migrate" => migrate(&config, &root, check),
         "dead" => dead(&config, &root),
         "check" => check_all(&config, &root),
+        "install" => generator::install_for(&config).map(|dir| {
+            println!("the generator is installed in {}", dir.display());
+            true
+        }),
         _ => unreachable!("parse_args accepts only known commands"),
     }
 }
@@ -760,12 +767,83 @@ fn init(config: Option<PathBuf>, input: Option<PathBuf>) -> Result<bool, String>
     Ok(true)
 }
 
-/// Every check, for CI: the manifest is fresh, literals are sorted, the
-/// inline file is current (if configured), and with `"lint": true` no class
-/// string goes unchecked.
+/// The versions of `package` in a `Cargo.lock`'s text.
+fn locked_versions<'a>(lock: &'a str, package: &str) -> Vec<&'a str> {
+    let quoted = |line: &'a str, key: &str| line.strip_prefix(key)?.trim().strip_prefix('"')?.strip_suffix('"');
+    let mut lines = lock.lines();
+    let mut out = Vec::new();
+    while let Some(line) = lines.next() {
+        if quoted(line, "name =") == Some(package) {
+            out.extend(lines.next().and_then(|next| quoted(next, "version =")));
+        }
+    }
+    out
+}
+
+/// How a `tailwind-typed` version in the lockfile relates to this cargo-tw's.
+#[derive(Debug, PartialEq)]
+enum Versions {
+    Same,
+    /// Another patch of the same release line.
+    Patch,
+    Incompatible,
+}
+
+/// A version's release line: `major`, or `0.minor` before 1.0. Versions of
+/// one line are compatible (they read the same manifest).
+fn release_line(version: &str) -> (&str, &str) {
+    let mut parts = version.split('.');
+    let major = parts.next().unwrap_or_default();
+    let minor = parts.next().unwrap_or_default();
+    (major, if major == "0" { minor } else { "" })
+}
+
+fn compare_versions(ours: &str, theirs: &str) -> Versions {
+    if ours == theirs {
+        Versions::Same
+    } else if release_line(ours) == release_line(theirs) {
+        Versions::Patch
+    } else {
+        Versions::Incompatible
+    }
+}
+
+/// Whether the `tailwind-typed` the project builds with (in the nearest
+/// `Cargo.lock`) goes with this cargo-tw: the macro reads the manifest this
+/// tool writes, so they are released together. No lockfile or no such
+/// dependency: nothing to compare.
+fn versions_match(root: &Path) -> bool {
+    let ours = env!("CARGO_PKG_VERSION");
+    let Some(lock) = root.ancestors().map(|d| d.join("Cargo.lock")).find(|p| p.is_file()) else { return true };
+    let Ok(text) = std::fs::read_to_string(&lock) else { return true };
+    let mut ok = true;
+    for theirs in locked_versions(&text, "tailwind-typed") {
+        match compare_versions(ours, theirs) {
+            Versions::Same => {}
+            Versions::Patch => eprintln!(
+                "warning: {} has tailwind-typed {theirs}, this is cargo-tw {ours}; install the same version",
+                lock.display()
+            ),
+            Versions::Incompatible => {
+                eprintln!(
+                    "error: {} has tailwind-typed {theirs}, but this is cargo-tw {ours}. They are released together: \
+                     install cargo-tw {theirs} (`cargo install cargo-tw@{theirs}`), or update the dependency",
+                    lock.display()
+                );
+                ok = false;
+            }
+        }
+    }
+    ok
+}
+
+/// Every check, for CI: the lockfile's `tailwind-typed` goes with this tool,
+/// the manifest is fresh, literals are sorted, the inline file is current (if
+/// configured), and with `"lint": true` no class string goes unchecked.
 fn check_all(config: &Path, root: &Path) -> Result<bool, String> {
     let cfg = read_config(config)?;
-    let mut ok = generator::run(config, &["--check"])?;
+    let mut ok = versions_match(root);
+    ok &= generator::run(config, &["--check"])?;
     ok &= fmt(config, root, true)?;
     if cfg.get("inline").is_some() {
         ok &= inline(config, root, true)?;
@@ -778,7 +856,25 @@ fn check_all(config: &Path, root: &Path) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_args, runs, tw_import_at, wrappable, Args, Cli};
+    use super::{compare_versions, locked_versions, parse_args, runs, tw_import_at, wrappable, Args, Cli, Versions};
+
+    #[test]
+    fn reads_versions_from_a_lockfile() {
+        let lock = "version = 4\n\n[[package]]\nname = \"syn\"\nversion = \"3.0.10\"\n\n[[package]]\n\
+                    name = \"tailwind-typed\"\nversion = \"0.1.2\"\nsource = \"git+https://x\"\n\n[[package]]\n\
+                    name = \"tailwind-typed-core\"\nversion = \"0.1.0\"\n";
+        assert_eq!(locked_versions(lock, "tailwind-typed"), ["0.1.2"]);
+        assert!(locked_versions(lock, "missing").is_empty());
+    }
+
+    #[test]
+    fn compares_release_lines() {
+        assert_eq!(compare_versions("0.1.0", "0.1.0"), Versions::Same);
+        assert_eq!(compare_versions("0.1.0", "0.1.3"), Versions::Patch);
+        assert_eq!(compare_versions("0.1.0", "0.2.0"), Versions::Incompatible);
+        assert_eq!(compare_versions("1.2.0", "1.4.1"), Versions::Patch);
+        assert_eq!(compare_versions("1.2.0", "2.0.0"), Versions::Incompatible);
+    }
     use std::path::PathBuf;
 
     fn parse(line: &str) -> Result<Cli, String> {

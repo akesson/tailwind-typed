@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories = ["web-programming"]
+rust-version = "1.79"
 
 [lib]
 proc-macro = true
