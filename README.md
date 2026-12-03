@@ -108,6 +108,12 @@ fn wrap(inner: &impl TwClasses) -> TwString { tw_fmt!("{inner} mt-2") }
 The classes inside `tw()` are checked at compile time as usual. Its conflicts with the surrounding
 `tw_fmt!` depend on the data, so they are a runtime check (debug builds), as for any `TwString`.
 
+- Don't use `{self}` inside your own `tw()`: it calls `tw()` again, forever (a stack overflow).
+- Use it generically (`&impl TwClasses`); `dyn TwClasses` is not possible. For a list of mixed
+  types, collect their `TwString`s.
+- The guarantee holds for the public API. The `#[doc(hidden)]` `__` items the macros expand to
+  are not API, and code that calls or overrides them can bypass it.
+
 rsx merges several `class:` attributes only when all of them are plain format literals, so put
 conditional parts into the one `tw_fmt!`: `tw_fmt!("{BASE} {}", if full { "w-full" })`.
 

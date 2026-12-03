@@ -257,7 +257,7 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     // The string: literal pieces and parts, in order. Braces stay as written
     // (`{{` too), so the classes are the ones Tailwind finds in the source.
     let (first, rest) = parsed.pieces.split_first().expect("one more piece than placeholders");
-    let strs: Vec<_> = (0..parts.len()).map(|i| format_ident!("__tw_s{i}")).collect();
+    let strs: Vec<_> = parts.iter().map(|part| format_ident!("__tw_s{}", part.src)).collect();
     let p = quote!(::tailwind_typed::__private);
     let lit_entries = literal.iter().map(|k| {
         let (class, key, reason) = (&k.class, k.key, conflict_reason(&k.props));
@@ -452,12 +452,12 @@ enum Where {
 /// source shows (literal branches, consts) and the values its type can hold
 /// (`TwVariant` enums). Each view's classes are a list of alternatives
 /// (`&[&[u64]]`: one per value); one check per pair reports the first conflict.
-/// Binds `__tw_s{i}` to each part's `(classes, keys)`.
+/// Binds `__tw_s{src}` to each source's `(classes, keys)`, read once even
+/// when placeholders repeat it (`{0} … {0}`).
 fn conflict_checks(parts: &[Part], literal: &[ClassKey], span: Span) -> proc_macro2::TokenStream {
     if parts.is_empty() {
         return quote!();
     }
-    let n = parts.len();
     let p = quote!(::tailwind_typed::__private);
     let tys: Vec<_> = (0..parts.len()).map(|i| format_ident!("__TwT{i}")).collect();
     let [in_item, in_block, in_fn] = check_buckets(parts, literal, span);
@@ -465,16 +465,20 @@ fn conflict_checks(parts: &[Part], literal: &[ClassKey], span: Span) -> proc_mac
     let block = (!in_block.is_empty()).then(|| quote_spanned!(span=> const { #(#in_block)* };));
     let vars = parts.iter().map(|p| &p.var);
     let args: Vec<_> = (0..parts.len()).map(|i| format_ident!("__tw_p{i}")).collect();
-    let strs: Vec<_> = (0..parts.len()).map(|i| format_ident!("__tw_s{i}")).collect();
+    // The first placeholder of each source.
+    let firsts: Vec<usize> = (0..parts.len()).filter(|&i| parts[..i].iter().all(|q| q.src != parts[i].src)).collect();
+    let m = firsts.len();
+    let read = firsts.iter().map(|&i| &args[i]);
+    let strs = firsts.iter().map(|&i| format_ident!("__tw_s{}", parts[i].src));
     // Also enforces `TwClasses` on every part, and reads each part's classes
     // (inside, where the bound holds, so a wrong type is one error, not two).
     quote_spanned!(span=>
         #item
         #block
-        #[allow(non_snake_case)]
-        fn __tw_check<'a, #(#tys: ?Sized + #p::TwClasses),*>(#(#args: &'a #tys),*) -> [(#p::Cow<'a, str>, #p::Cow<'a, [u64]>); #n] {
+        #[allow(non_snake_case, unused_variables)]
+        fn __tw_check<'a, #(#tys: ?Sized + #p::TwClasses),*>(#(#args: &'a #tys),*) -> [(#p::Cow<'a, str>, #p::Cow<'a, [u64]>); #m] {
             #(const { #in_fn };)*
-            [#(#p::TwClasses::__tw_part(#args)),*]
+            [#(#p::TwClasses::__tw_part(#read)),*]
         }
         let [#(#strs),*] = __tw_check(#(#vars),*);
     )

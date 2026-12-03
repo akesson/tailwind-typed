@@ -27,6 +27,16 @@ fn wrap(inner: &impl TwClasses) -> TwString {
     tw_fmt!("{inner} mt-2")
 }
 
+/// Counts its `tw()` calls.
+struct Counted(std::cell::Cell<u32>);
+
+impl TwClasses for Counted {
+    fn tw(&self) -> TwString {
+        self.0.set(self.0.get() + 1);
+        tw_fmt!("flex")
+    }
+}
+
 fn main() {
     let button = Button { size: Size::Large, full: true };
     assert_eq!(button.tw(), "inline-flex items-center size-6 w-full");
@@ -40,4 +50,8 @@ fn main() {
     assert_eq!(t, "size-4");
     assert_eq!(TwClasses::tw(&Size::Small), "size-4");
     assert_eq!(TwClasses::tw(&BASE), "inline-flex items-center");
+    // an argument used twice is read once, as with format!
+    let counted = Counted(Default::default());
+    assert_eq!(tw_fmt!("{0} p-2 {0}", &counted), "flex p-2 flex");
+    assert_eq!(counted.0.get(), 1);
 }
