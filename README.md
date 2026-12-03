@@ -108,8 +108,10 @@ shape) and 2,324 variant forms. Current result: no disagreements.
 
 ## Setup
 
-1. Install the generator once: `cd generator && npm install`. It pins `tailwindcss` and
-   `@tailwindcss/oxide` to the version your build uses; change `generator/package.json` if yours differs.
+1. Install the tool: `cargo install --git https://github.com/akesson/tailwind-typed cargo-tw`.
+   It embeds the Node generator and installs its pinned `tailwindcss` and `@tailwindcss/oxide` into
+   `~/.cache/tailwind-typed/` on first use, so Node.js and npm must be available. The pinned version
+   must match the Tailwind your build uses (`generator/package.json`).
 2. Add `tailwind-typed.json` next to where the manifest should live (the workspace root):
 
    ```json
@@ -131,13 +133,40 @@ shape) and 2,324 variant forms. Current result: no disagreements.
    - `allow_collisions`: legacy collisions you have checked and accept, either as a list of classes
      (both checks) or per check: `{"overflow-hidden": "emission"}` (`"usage"`, `"emission"`, `"all"`).
    - `bans`: a banned variant also matches inside compound variants (`hover` bans `group-hover`).
-3. Generate: `node path/to/tailwind-typed/generator/tw-manifest.mjs tailwind-typed.json`
-   writes `tw-manifest.json`. In CI, run the same command with `--check`: it fails if the
-   manifest is stale. `--report` also lists legacy elements that Tailwind already styles. The
-   legacy CSS must exist first, so if it's a build output, run the check after the build.
+3. Generate: `cargo tw manifest` writes `tw-manifest.json`. In CI, run `cargo tw manifest --check`:
+   it fails if the manifest is stale. `--report` also lists legacy elements that Tailwind already
+   styles. The legacy CSS must exist first, so if it's a build output, run the check after the build.
 4. Depend on `tailwind-typed` (with `features = ["dioxus"]` for `class: tw!(…)` in rsx). The macro uses the nearest `tw-manifest.json` in the compiling crate's
    directory or its parents, or `$TAILWIND_TYPED_MANIFEST` (relative to the crate). Cargo rebuilds
    the crates that use `tw!` when the manifest changes.
+
+## `cargo tw`
+
+| Command | What it does |
+|---|---|
+| `cargo tw manifest [--check] [--report]` | generate / verify `tw-manifest.json` |
+| `cargo tw fmt [--check]` | sort the classes in `tw!`, `tw_fmt!` and `#[tw]` literals into Tailwind's order |
+| `cargo tw inline [--check]` | write `@source inline("…")` with every class written in those literals |
+| `cargo tw dead` | list legacy CSS classes no source file spells out |
+
+All read `tailwind-typed.json` (the nearest one, or `--config`) and scan the `.rs` files under its
+directory, honoring `.gitignore`. The literals are found by lexing, so uses inside `rsx!` count.
+
+- **fmt** uses Tailwind's own order (`getClassOrder`), the order prettier-plugin-tailwindcss produces:
+  `"p-2 flex hover:p-4 mt-1"` → `"mt-1 flex p-2 hover:p-4"`. In `tw_fmt!` each run of classes
+  between placeholders is sorted and the placeholders stay where they are. Multi-line literals and
+  literals with escapes are left as written.
+- **inline** writes the file named by `"inline"` in the config. Including it in the Tailwind input
+  together with `@source not` for the `.rs` files makes Tailwind generate exactly the checked
+  classes, and nothing for words in legacy class strings (no new emission hazards). The trade-off:
+  the file must be regenerated whenever a literal changes (`cargo tw inline --check` in CI), and
+  classes passed through `unchecked(…)` are no longer generated.
+- **dead** is a candidate list, not a deletion list. Classes inside `tw!` literals don't count as
+  uses (those are Tailwind's), and classes assembled at runtime (`format!`, derive macros that
+  build class names from a prefix) are reported although they're used.
+
+Node is needed for `manifest`, `fmt` and `dead`: they ask Tailwind's design system or parse the
+legacy CSS with PostCSS. `inline` is pure Rust.
 
 ## Limits
 

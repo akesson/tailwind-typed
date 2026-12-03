@@ -1,0 +1,13 @@
+[package]
+name = "cargo-tw"
+description = "cargo tw: manifest, fmt, inline and dead-class tools for tailwind-typed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+syn.workspace = true
+serde_json.workspace = true
+ignore = "0.4"
