@@ -3,7 +3,9 @@
 // check that the generator refuses a project whose build would read them, and
 // that its fix works.
 //
-//   node scan.test.mjs        (with this directory's node_modules installed)
+//   CARGO_TW=<the cargo-tw binary> node scan.test.mjs
+//       (with this directory's node_modules installed; the generator asks
+//       cargo-tw for the tw! literals of Rust sources)
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -14,6 +16,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Scanner } from '@tailwindcss/oxide'
 import { compile } from 'tailwindcss'
+
+// The generator runs in each test project's directory.
+if (process.env.CARGO_TW) process.env.CARGO_TW = path.resolve(process.env.CARGO_TW)
 
 const require = createRequire(import.meta.url)
 const generator = fileURLToPath(new URL('tw-manifest.mjs', import.meta.url))
@@ -152,6 +157,42 @@ const SOURCE = 'fn main() { let _ = "flex p-4"; }\n'
   const wrapped = wrap(dir, { [file]: [range('"é left-6"'), range('"top-2"')] })
   assert.deepEqual(Object.keys(wrapped), ['left-6'], 'left-6 loses its only spelling; top-2 keeps one')
   assert.ok(generate(dir, '--check').ok, 'the query writes nothing')
+  fs.rmSync(dir, { recursive: true })
+}
+
+// 6. What is inside a tw! literal is a use, not a spelling, and cargo-tw's
+//    lexer says what is inside one: a `tw!` in a comment or in a string is
+//    text that Tailwind reads, a string in a branch of a `tw_fmt!` argument is
+//    a use (the macro checks it), one in its condition is not.
+{
+  const dir = project({
+    'tailwind.css': '@import "tailwindcss" source(none);\n@source "./src";\n',
+    'tailwind-typed.json': config({ legacy: ['legacy.css'] }),
+    'legacy.css': ['left-6', 'top-2', 'right-4', 'bottom-8', 'inset-3', 'z-10'].map((c) => `.badge.${c} { color: red; }\n`).join(''),
+    'src/main.rs': [
+      '// é tw!("left-6")',
+      'const S: &str = "tw!(\\"bottom-8\\")";',
+      'const A: Tw = tw /* é */ ! (/* é */ "top-2");',
+      'fn f(a: &str) -> TwString { tw_fmt!("{}", if a == "inset-3" { "right-4" } else { "" }) }',
+      '#[derive(TwVariant)] enum E { #[tw("z-10")] A }',
+    ].join('\n') + '\n',
+  })
+  const result = generate(dir)
+  assert.ok(result.ok, result.output)
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'tw-manifest.json'), 'utf8'))
+  assert.deepEqual(Object.keys(manifest.emission).sort(), ['bottom-8', 'inset-3', 'left-6'], 'spelled outside tw! literals')
+  assert.deepEqual(Object.keys(manifest.collisions).sort(), ['right-4', 'top-2', 'z-10'], 'only in tw! literals')
+
+  // Run with node alone, the generator stops at what looks like a literal,
+  // and not at a `tw` that is something else.
+  const alone = (source) => {
+    fs.writeFileSync(path.join(dir, 'src/main.rs'), source)
+    const run = spawnSync(process.execPath, [generator, path.join(dir, 'tailwind-typed.json'), '--check'],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, CARGO_TW: '' } })
+    return run.stdout + run.stderr
+  }
+  assert.match(alone('const A: Tw = tw /* c */ !("top-2");\n'), /seem to have tw! literals \(src\/main\.rs\)/)
+  assert.doesNotMatch(alone('fn f(a: &P, b: &P) -> bool { a.tw != b.tw }\n'), /tw! literals/)
   fs.rmSync(dir, { recursive: true })
 }
 

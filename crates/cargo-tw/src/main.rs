@@ -147,6 +147,16 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Not a command of the command line: what the generator runs (generator.rs).
+    if args == ["tw", "literals"] {
+        return match literal_ranges() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let args = match parse_args(&args) {
         Ok(Cli::Help) => {
             println!("{USAGE}");
@@ -467,13 +477,59 @@ fn literal_files(project: &Project) -> Vec<(PathBuf, String, Vec<literals::Liter
     let mut out = Vec::new();
     for path in project.sources(&["rs"]) {
         let Ok(src) = std::fs::read_to_string(&path) else { continue };
-        if !src.contains("tw!") && !src.contains("tw_fmt!") && !src.contains("#[tw(") {
+        if !literals::may_have_literals(&src) {
             continue;
         }
         match literals::find(&src) {
             Ok(lits) if !lits.is_empty() => out.push((path, src, lits)),
             Ok(_) => {}
             Err(e) => eprintln!("warning: skipping {}: {e}", path.display()),
+        }
+    }
+    out
+}
+
+/// `cargo-tw tw literals`, which the generator runs for the Rust files
+/// Tailwind scans: reads a JSON array of files on stdin and prints, as JSON,
+/// each one's class literals as byte ranges (`{file: [[start, end], …]}`).
+/// The generator leaves them out of what it takes the sources to spell: they
+/// are the uses the manifest is checked against.
+fn literal_ranges() -> Result<(), String> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return Err("`tw literals` is what the generator runs: it reads a JSON array of files on stdin".into());
+    }
+    let input = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
+    let files: Vec<String> = serde_json::from_str(&input).map_err(|e| format!("unexpected input: {e}"))?;
+    println!("{}", serde_json::to_string(&ranges_of(&files)).expect("paths and numbers"));
+    Ok(())
+}
+
+/// The byte ranges of the class literals of each of `files` that has some.
+/// A file that can't be read (as UTF-8) or doesn't lex is left out with a
+/// warning: its literals then count as plain strings.
+fn ranges_of(files: &[String]) -> BTreeMap<&str, Vec<(usize, usize)>> {
+    let mut out = BTreeMap::new();
+    let plain = "so its tw! literals are read as plain strings";
+    for file in files {
+        let src = match std::fs::read(file).map(String::from_utf8) {
+            Ok(Ok(src)) => src,
+            Ok(Err(_)) => {
+                eprintln!("warning: {file} is not UTF-8, {plain}");
+                continue;
+            }
+            // Gone since the generator listed it.
+            Err(_) => continue,
+        };
+        if !literals::may_have_literals(&src) {
+            continue;
+        }
+        match literals::find(&src) {
+            Ok(lits) if !lits.is_empty() => {
+                out.insert(file.as_str(), lits.iter().map(|l| (l.start, l.end)).collect());
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("warning: {file} {e}, {plain}"),
         }
     }
     out
@@ -696,9 +752,7 @@ fn dead(project: &Project) -> Result<bool, String> {
     // Anywhere under the root, nested projects included: a use is a use.
     for path in project.files(&["rs", "html", "js", "mjs", "ts", "jsx", "tsx"], true) {
         let Ok(mut src) = std::fs::read_to_string(&path) else { continue };
-        if path.extension().is_some_and(|e| e == "rs")
-            && (src.contains("tw!") || src.contains("tw_fmt!") || src.contains("#[tw("))
-        {
+        if path.extension().is_some_and(|e| e == "rs") && literals::may_have_literals(&src) {
             // Inside tw! literals a class is a Tailwind use, not a legacy one,
             // unless it's a legacy class Tailwind doesn't know.
             if let Ok(lits) = literals::find(&src) {

@@ -221,6 +221,19 @@ impl Manifest {
         Some(content_hash(&facts))
     }
 
+    /// What the legacy stylesheet `rel` (as in `legacy`) is to this manifest
+    /// as it is now, given the manifest's directory: its
+    /// [`Manifest::legacy_digest`], `-` when it doesn't exist, `?` when it
+    /// does but has no digest (not a stylesheet that can be read). It changes
+    /// when an edit to the stylesheet matters to the manifest, and only then:
+    /// what [`legacy_digests_path`] holds.
+    pub fn legacy_state(&self, dir: &std::path::Path, rel: &str) -> String {
+        match std::fs::read(dir.join(rel)) {
+            Ok(css) => self.legacy_digest(&css).unwrap_or_else(|| "?".into()),
+            Err(_) => "-".into(),
+        }
+    }
+
     /// Inputs that changed since the manifest was generated (for the config,
     /// one of its recorded fields; for a legacy stylesheet, what the manifest
     /// takes from it), given the manifest's directory. Missing files are not
@@ -240,6 +253,25 @@ impl Manifest {
         });
         config.map(|c| c.path.as_str()).chain(files.chain(legacy).map(|(rel, _)| rel.as_str())).collect()
     }
+}
+
+/// The file that holds the [`Manifest::legacy_state`] of a manifest's legacy
+/// stylesheets, when the build keeps one
+/// ([`crate::project::write_legacy_digests`]): next to the manifest,
+/// `tw-manifest.json.legacy`. For the stylesheets it names
+/// ([`legacy_digests`]), the macro makes cargo rebuild a crate when the file
+/// changes, instead of at every edit to the stylesheet.
+pub fn legacy_digests_path(manifest: &std::path::Path) -> std::path::PathBuf {
+    let mut name = manifest.file_name().unwrap_or_default().to_os_string();
+    name.push(".legacy");
+    manifest.with_file_name(name)
+}
+
+/// What a digests file ([`legacy_digests_path`]) with the content `file`
+/// says: the stylesheets it speaks for (as in [`Manifest::legacy`]), each with
+/// its [`Manifest::legacy_state`]. A line is `<state> <stylesheet>`.
+pub fn legacy_digests(file: &str) -> impl Iterator<Item = (&str, &str)> {
+    file.lines().filter_map(|line| line.split_once(' ')).map(|(state, rel)| (rel, state))
 }
 
 /// FNV-1a (32 bit) of `bytes` with every CRLF read as LF, as 8 hex digits: the

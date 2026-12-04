@@ -17,10 +17,15 @@
 //       would be with those strings wrapped in tw!
 //   node tw-manifest.mjs [config.json] --legacy-classes  print the classes the
 //        legacy CSS selectors put on elements, as a JSON array
+//
+// `cargo tw` runs it with CARGO_TW set to its own binary, which the manifest
+// (also `--check`, `--report`, `--wrap`) needs when Rust sources that Tailwind
+// scans have tw! literals: see `classLiterals`.
 import * as tailwind from 'tailwindcss'
 import { Scanner } from '@tailwindcss/oxide'
 import postcss from 'postcss'
 import selectorParser from 'postcss-selector-parser'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -533,6 +538,31 @@ if (flags.has('--wrap')) {
   for (const [file, ranges] of Object.entries(JSON.parse(fs.readFileSync(0, 'utf8')))) wrapping.set(realPath(file), ranges)
 }
 
+// The byte ranges of the class literals (`tw!`, `tw_fmt!` with the strings in
+// its arguments' branches, `#[tw]`) in those of `files` that are Rust, as
+// {file: [[start, end], …]}. Rust is lexed by cargo-tw (literals.rs, as for
+// `cargo tw fmt`), which is asked for them: a pattern here would also find a
+// `tw!` in a comment, and not the strings in a `tw_fmt!` argument.
+function classLiterals(files) {
+  const rust = files.filter((file) => path.extname(file) === '.rs')
+  if (!rust.length) return {}
+  const cargoTw = process.env.CARGO_TW
+  if (!cargoTw) {
+    // Run with node alone. That is fine while no file has what looks like a
+    // literal (`tw!(`, `#[tw`, with whitespace or comments between the tokens).
+    const gap = String.raw`(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*`
+    const literal = new RegExp(String.raw`\btw(_fmt)?${gap}!${gap}[(\[{]|#${gap}\[${gap}tw\b`)
+    const first = rust.find((file) => { try { return literal.test(fs.readFileSync(file, 'utf8')) } catch { return false } })
+    if (!first) return {}
+    fail(`the sources seem to have tw! literals (${path.relative(configDir, first)}), which cargo-tw finds: ` +
+      `run \`cargo tw manifest\`, or set CARGO_TW to the cargo-tw binary`)
+  }
+  const run = spawnSync(cargoTw, ['tw', 'literals'],
+    { input: JSON.stringify(rust), encoding: 'utf8', stdio: ['pipe', 'pipe', 'inherit'], maxBuffer: 1 << 30 })
+  if (run.status !== 0) fail(`\`${cargoTw} tw literals\` failed${run.error ? `: ${run.error.message}` : ''}`)
+  return JSON.parse(run.stdout)
+}
+
 // Which classes Tailwind's own scanner (same @source config, same ignore
 // rules) finds in the sources, ignoring the inside of tw! literals: those are
 // the uses being checked, not pre-existing emitters.
@@ -542,18 +572,15 @@ function emittedBy(cls) {
     scanned = new Map()
     const scanner = new Scanner({ sources })
     scanner.scan()
-    // The same literals cargo-tw's literals.rs finds by lexing (for `cargo tw dead`).
-    const TW_LITERAL = /\b(tw(?:_fmt)?!\s*[([{]\s*|#\[tw\(\s*)(r(#*)"[\s\S]*?"\3|"(?:[^"\\]|\\.)*")/g
+    const literals = classLiterals(scanner.files)
     for (const file of scanner.files) {
       let content
       try {
         const bytes = fs.readFileSync(file)
         for (const [start, end] of wrapping.get(realPath(file)) ?? []) bytes.fill(0x20, start, end)
+        for (const [start, end] of literals[file] ?? []) bytes.fill(0x20, start, end)
         content = bytes.toString('utf8')
       } catch { continue }
-      if (/\btw(_fmt)?!|#\[tw\(/.test(content)) {
-        content = content.replace(TW_LITERAL, (all, head, lit) => head + lit.replace(/[^\n]/g, ' '))
-      }
       const rel = path.relative(configDir, file)
       for (const { candidate } of scanner.getCandidatesWithPositions({ content, extension: path.extname(file).slice(1) })) {
         if (!scanned.has(candidate)) scanned.set(candidate, rel)
