@@ -327,9 +327,10 @@ crates/pages/login/tailwind-typed.json   { "project": ["../../apps/shop", "../..
 error: unknown utility `animate-marquee`: Tailwind 4.1.5 generates nothing for it (in the project of ../../apps/admin/tailwind-typed.json)
 ```
 
-`cargo tw` run inside such a crate runs for each of its projects. Conflict keys (which classes set
-the same properties) are taken from the first project in the list; they only differ between
-projects that pin different Tailwind versions or redefine a utility.
+`cargo tw` run inside such a crate runs for each of its projects. What can differ between projects
+is taken from the first in the list: the order `cargo tw fmt` sorts the crate's classes in (a theme's
+breakpoints change it), and the conflict keys (which classes set the same properties; they differ
+between projects that pin different Tailwind versions or redefine a utility).
 
 `cargo tw check` fails when an app compiles a crate that isn't checked against the app's project
 (through path dependencies, optional ones included), and prints the link that fixes it:
@@ -339,7 +340,8 @@ error: `login` is checked against crates/apps/shop/tailwind-typed.json only, but
 ```
 
 A crate of a project whose directory is above the app's (the shared root) is fine: its classes are
-what every app has.
+what every app has. A binary without CSS of its own (a server that renders the shop's pages) belongs
+to the app whose CSS it ships: link its directory to that project, as for a crate.
 
 ## `cargo tw`
 

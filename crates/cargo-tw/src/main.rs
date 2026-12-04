@@ -22,7 +22,7 @@
 mod generator;
 mod literals;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -195,7 +195,7 @@ fn run(args: Args) -> Result<bool, String> {
         if named {
             println!("{}{}:", if i > 0 { "\n" } else { "" }, rel(&cwd, config));
         }
-        ok &= run_in(&args, config).unwrap_or_else(|e| {
+        ok &= run_in(&args, config, named).unwrap_or_else(|e| {
             eprintln!("error: {e}");
             false
         });
@@ -209,8 +209,9 @@ fn cwd() -> PathBuf {
     std::env::current_dir().ok().and_then(|d| canonical(&d).ok()).unwrap_or_default()
 }
 
-/// Runs the command for the project `config` (canonical).
-fn run_in(args: &Args, config: &Path) -> Result<bool, String> {
+/// Runs the command for the project `config` (canonical), which with
+/// `several` is one of those the command runs for.
+fn run_in(args: &Args, config: &Path, several: bool) -> Result<bool, String> {
     let check = args.check;
     match args.cmd.as_str() {
         "manifest" => {
@@ -223,9 +224,15 @@ fn run_in(args: &Args, config: &Path) -> Result<bool, String> {
         }
         _ => {}
     }
-    let project = Project::new(config.to_path_buf())?;
+    // With `--all`, a broken link is already reported.
+    let project = Project::new(config.to_path_buf(), !args.all)?;
     match args.cmd.as_str() {
         "fmt" => fmt(&project, check),
+        // Not every project of a workspace writes an inline file.
+        "inline" if several && read_config(config)?.get("inline").is_none() => {
+            println!("no \"inline\" in this config: nothing to write");
+            Ok(true)
+        }
         "inline" => inline(&project, check),
         "lint" => lint(&project),
         "migrate" => migrate(&project, check),
@@ -280,8 +287,8 @@ struct Project {
 }
 
 impl Project {
-    /// `config` is canonical.
-    fn new(config: PathBuf) -> Result<Project, String> {
+    /// `config` is canonical. With `warn`, a link that can't be read is reported.
+    fn new(config: PathBuf, warn: bool) -> Result<Project, String> {
         let root = config.parent().expect("a file has a parent").to_path_buf();
         let mut linked = Vec::new();
         // Links can be anywhere in the Cargo workspace.
@@ -295,7 +302,8 @@ impl Project {
                         linked.push((link.parent().expect("a file has a parent").to_path_buf(), targets));
                     }
                 }
-                Err(e) => eprintln!("warning: {e}"),
+                Err(e) if warn => eprintln!("warning: {e}"),
+                Err(_) => {}
             }
         }
         linked.sort();
@@ -486,75 +494,77 @@ fn put_back(run: &str, sorted: &[String]) -> String {
 }
 
 /// Sorts each run of classes between placeholders into Tailwind's order,
-/// keeping the literal's whitespace and line breaks.
+/// keeping the literal's whitespace and line breaks. Projects can order
+/// classes differently (a theme's breakpoints), so a file is sorted in the
+/// order of its first project, whichever of its projects the command runs for.
 fn fmt(project: &Project, check: bool) -> Result<bool, String> {
-    let files = literal_files(project);
-    // (file, literal, content range, runs, placeholders) for every editable literal
-    let mut found = Vec::new();
-    let mut skipped = 0;
-    for (fi, (_, src, lits)) in files.iter().enumerate() {
-        for l in lits {
-            let (open, content, close) = literals::split_delimiters(&src[l.start..l.end]);
-            match runs(content, open.starts_with('r'), l.format) {
-                Some((runs, placeholders)) => {
-                    found.push((fi, l.start + open.len()..l.end - close.len(), runs, placeholders))
+    let mut by_config: BTreeMap<&PathBuf, Vec<_>> = BTreeMap::new();
+    for file in literal_files(project) {
+        by_config.entry(&project.projects_of(&file.0)[0]).or_default().push(file);
+    }
+    let (mut changed, mut skipped) = (0, 0);
+    for (config, files) in &by_config {
+        // (file, literal, content range, runs, placeholders) for every editable literal
+        let mut found = Vec::new();
+        for (fi, (_, src, lits)) in files.iter().enumerate() {
+            for l in lits {
+                let (open, content, close) = literals::split_delimiters(&src[l.start..l.end]);
+                match runs(content, open.starts_with('r'), l.format) {
+                    Some((runs, placeholders)) => {
+                        found.push((fi, l.start + open.len()..l.end - close.len(), runs, placeholders))
+                    }
+                    None => skipped += 1,
                 }
-                None => skipped += 1,
             }
         }
-    }
-    let lists: Vec<Vec<&str>> = found
-        .iter()
-        .flat_map(|(_, _, runs, _)| {
-            runs.iter().map(|r| tailwind_typed_core::tokenize(r).into_iter().map(|(_, c)| c).collect())
-        })
-        .collect();
-    let mut sorted = if lists.is_empty() {
-        Vec::new()
-    } else {
-        serde_json::from_str::<Vec<Vec<String>>>(&generator::query(
-            &project.config,
-            "--order",
-            &serde_json::to_string(&lists).unwrap(),
-        )?)
-        .map_err(|e| format!("unexpected --order output: {e}"))?
-    }
-    .into_iter();
+        let lists: Vec<Vec<&str>> = found
+            .iter()
+            .flat_map(|(_, _, runs, _)| {
+                runs.iter().map(|r| tailwind_typed_core::tokenize(r).into_iter().map(|(_, c)| c).collect())
+            })
+            .collect();
+        if lists.is_empty() {
+            continue;
+        }
+        let order = generator::query(config, "--order", &serde_json::to_string(&lists).unwrap())?;
+        let mut sorted = serde_json::from_str::<Vec<Vec<String>>>(&order)
+            .map_err(|e| format!("unexpected --order output: {e}"))?
+            .into_iter();
 
-    // Per file: (content range, new content), in source order.
-    let mut changes: Vec<Vec<(std::ops::Range<usize>, String)>> = vec![Vec::new(); files.len()];
-    for (fi, range, runs, placeholders) in found {
-        let mut new = String::new();
-        for (i, run) in runs.iter().enumerate() {
-            new.push_str(&put_back(run, &sorted.next().ok_or("--order returned too few lists")?));
-            new.push_str(placeholders.get(i).copied().unwrap_or(""));
-        }
-        if new != files[fi].1[range.clone()] {
-            changes[fi].push((range, new));
-        }
-    }
-    let mut changed = 0;
-    for ((path, src, _), list) in files.iter().zip(changes) {
-        if list.is_empty() {
-            continue;
-        }
-        changed += list.len();
-        if check {
-            for (range, new) in &list {
-                eprintln!(
-                    "{}:{}: not in Tailwind order; expected \"{new}\"",
-                    project.rel(path),
-                    line_of(src, range.start)
-                );
+        // Per file: (content range, new content), in source order.
+        let mut changes: Vec<Vec<(std::ops::Range<usize>, String)>> = vec![Vec::new(); files.len()];
+        for (fi, range, runs, placeholders) in found {
+            let mut new = String::new();
+            for (i, run) in runs.iter().enumerate() {
+                new.push_str(&put_back(run, &sorted.next().ok_or("--order returned too few lists")?));
+                new.push_str(placeholders.get(i).copied().unwrap_or(""));
             }
-            continue;
+            if new != files[fi].1[range.clone()] {
+                changes[fi].push((range, new));
+            }
         }
-        let mut out = src.clone();
-        for (range, new) in list.iter().rev() {
-            out.replace_range(range.clone(), new);
+        for ((path, src, _), list) in files.iter().zip(changes) {
+            if list.is_empty() {
+                continue;
+            }
+            changed += list.len();
+            if check {
+                for (range, new) in &list {
+                    eprintln!(
+                        "{}:{}: not in Tailwind order; expected \"{new}\"",
+                        project.rel(path),
+                        line_of(src, range.start)
+                    );
+                }
+                continue;
+            }
+            let mut out = src.clone();
+            for (range, new) in list.iter().rev() {
+                out.replace_range(range.clone(), new);
+            }
+            std::fs::write(path, out).map_err(at(path))?;
+            println!("sorted {} literal(s) in {}", list.len(), project.rel(path));
         }
-        std::fs::write(path, out).map_err(at(path))?;
-        println!("sorted {} literal(s) in {}", list.len(), project.rel(path));
     }
     if skipped > 0 {
         eprintln!("left {skipped} literal(s) with escape sequences as written");
@@ -827,7 +837,7 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
     // each project's generator what the collisions are once these strings are
     // wrapped, and leave the strings that then fail.
     // file -> the byte ranges of the strings to wrap
-    let mut wrapping = std::collections::BTreeMap::new();
+    let mut wrapping = BTreeMap::new();
     // For each of `configs`: whether a string to wrap spells a class with an emission hazard there.
     let mut spelled = vec![false; configs.len()];
     for (path, src, found, verdicts, projects) in &files {
@@ -1213,7 +1223,8 @@ fn check_all(project: &Project) -> Result<bool, String> {
             };
             eprintln!(
                 "error: `{}` is checked against {} only, but {} {} it too, and that CSS may lack a class the \
-                 crate uses{fix}",
+                 crate uses{fix}. An app that ships the CSS of the crate's project instead (a server for it) \
+                 belongs to that project: link the app's directory to it",
                 found.krate,
                 list(&found.projects),
                 apps.join(" and "),
@@ -1356,8 +1367,10 @@ mod tests {
             ],
         );
         // As run in the workspace root.
-        let project =
-            |config: &str| super::Project { cwd: root.clone(), ..super::Project::new(root.join(config)).unwrap() };
+        let project = |config: &str| super::Project {
+            cwd: root.clone(),
+            ..super::Project::new(root.join(config), true).unwrap()
+        };
         let names = |p: &super::Project, files: Vec<std::path::PathBuf>| -> Vec<String> {
             files.iter().map(|f| p.rel(f).replace('\\', "/")).collect()
         };
@@ -1409,6 +1422,9 @@ mod tests {
                 ("apps/admin/tailwind-typed.json", "{}"),
                 ("apps/admin/src/main.rs", ""),
                 ("apps/docs/src/main.rs", ""),
+                // a binary that ships the shop's CSS
+                ("apps/server/tailwind-typed.json", r#"{ "project": "../shop" }"#),
+                ("apps/server/src/main.rs", ""),
                 ("pages/tailwind-typed.json", r#"{ "project": "../apps/shop" }"#),
                 ("pages/cart/src/lib.rs", ""),
                 ("pages/summary/src/lib.rs", ""),
@@ -1444,13 +1460,14 @@ mod tests {
             package("admin", "apps/admin", "cdylib", &["tailwind-typed", "pages/login", "feature", "dev:pages/cart"]),
             // an app of the root project
             package("docs", "apps/docs", "bin", &["tailwind-typed", "pages/summary", "pages/login", "ui"]),
+            package("server", "apps/server", "bin", &["pages/cart", "pages/summary"]),
         ]});
         let found = |config: &str| super::compiled_elsewhere(&metadata, &root.join(config));
         let config = |dir: &str| root.join(dir).join("tailwind-typed.json");
         // `summary` is linked to the shop, but admin (through `feature`) and
         // docs compile it; `cart` is only a dev-dependency of admin, and
         // `plain` has no `tw!`. `login` is linked to both shop and admin, but
-        // docs compiles it too.
+        // docs compiles it too. `server` is linked to the shop, so it is fine.
         assert_eq!(
             found("apps/shop/tailwind-typed.json"),
             [

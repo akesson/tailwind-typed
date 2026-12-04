@@ -861,7 +861,19 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
         Ok(LoadedProject { path, link, name, manifest: c.manifest.clone() })
     };
     let load = || -> Result<Loaded, String> {
-        Ok(Loaded { projects: find_manifests()?.into_iter().map(load_one).collect::<Result<_, _>>()? })
+        // Every project's error at once: only a crate's first is shown.
+        let (mut projects, mut errors) = (Vec::new(), Vec::new());
+        for found in find_manifests()? {
+            match load_one(found) {
+                Ok(project) => projects.push(project),
+                Err(e) => errors.push(e),
+            }
+        }
+        if errors.is_empty() {
+            Ok(Loaded { projects })
+        } else {
+            Err(errors.join("\n"))
+        }
     };
     load().map_err(|e| {
         // A missing or unreadable manifest fails every call the same way: in
