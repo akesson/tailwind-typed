@@ -9,7 +9,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::{legacy_digests_path, Manifest, MANIFEST_FILE};
+use crate::MANIFEST_FILE;
 
 /// The config's file name.
 pub const CONFIG_FILE: &str = "tailwind-typed.json";
@@ -150,87 +150,6 @@ pub fn projects_of(dir: &Path) -> Result<Vec<Project>, String> {
         }
     }
     Ok(Vec::new())
-}
-
-/// For the build script (or whatever else) that writes legacy stylesheets, to
-/// call once it has written them: `stylesheets` are those it writes (as it
-/// sees them: relative to its working directory, or absolute), `config` the
-/// project's `tailwind-typed.json` (or its directory, or a link: then for each
-/// of its projects). It writes what each of them is to the project's manifest
-/// ([`Manifest::legacy_state`]) into the file next to the manifest
-/// ([`legacy_digests_path`]), leaving the file alone when it says so already.
-///
-/// Cargo rebuilds every crate that uses `tw!` at every edit to a legacy
-/// stylesheet. For the stylesheets that file names, it does when the file
-/// changes: only at an edit that matters to the manifest (what
-/// [`Manifest::stale_inputs`] reports). What the file says of the stylesheets
-/// of other callers stays; one that nobody names is still followed by its
-/// bytes. The file is a build output: keep it out of version control. Once it
-/// names a stylesheet it has to be kept: an edit to that stylesheet that this
-/// isn't called after is not seen until something else rebuilds the crate
-/// (delete the file to go back).
-///
-/// A project without a manifest yet gets no file. A stylesheet that is not a
-/// legacy stylesheet of any of the manifests is an error.
-///
-/// Returns the files, as they are after the call. A build script that says
-/// when to run again (`cargo::rerun-if-changed`) should say so for each of
-/// them too, or a file that was deleted only comes back when a stylesheet is
-/// next written.
-pub fn write_legacy_digests<S: AsRef<Path>>(
-    config: impl AsRef<Path>,
-    stylesheets: &[S],
-) -> Result<Vec<PathBuf>, String> {
-    let config = config.as_ref();
-    let config = if config.is_dir() { config.join(CONFIG_FILE) } else { config.to_path_buf() };
-    // Symlinks followed where the files exist, `..` taken out where they don't.
-    let place = |p: &Path| p.canonicalize().or_else(|_| std::path::absolute(p).map(|p| normalize(&p)));
-    let same = |a: &Path, b: &Path| matches!((place(a), place(b)), (Ok(a), Ok(b)) if a == b);
-    let mut named = vec![false; stylesheets.len()];
-    let (mut manifests, mut files) = (Vec::new(), Vec::new());
-    for (project, cfg) in resolve_config(&config)? {
-        let manifest_path = manifest_path(&project, &cfg);
-        let Ok(json) = std::fs::read_to_string(&manifest_path) else {
-            // Not generated yet: it may list any of them.
-            named.fill(true);
-            continue;
-        };
-        let manifest = Manifest::from_json(&json).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
-        let dir = manifest_path.parent().unwrap_or(Path::new(""));
-        let path = legacy_digests_path(&manifest_path);
-        let before = std::fs::read_to_string(&path).unwrap_or_default();
-        // What other callers said of their stylesheets stays.
-        let mut states: std::collections::BTreeMap<&str, String> = crate::legacy_digests(&before)
-            .filter(|(rel, _)| manifest.legacy.contains_key(*rel))
-            .map(|(rel, state)| (rel, state.to_string()))
-            .collect();
-        for rel in manifest.legacy.keys() {
-            if let Some(i) = stylesheets.iter().position(|s| same(s.as_ref(), &dir.join(rel))) {
-                named[i] = true;
-                states.insert(rel, manifest.legacy_state(dir, rel));
-            }
-        }
-        let now: String = states.iter().map(|(rel, state)| format!("{state} {rel}\n")).collect();
-        // Cargo goes by the file's time, so it is written only to change it.
-        // In place: replacing a file that a compiler is reading can fail on
-        // Windows, and whoever reads half of it finds fewer stylesheets named,
-        // which are then followed by their bytes.
-        if now != before {
-            std::fs::write(&path, &now).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        if !now.is_empty() {
-            files.push(path);
-        }
-        manifests.push(manifest_path);
-    }
-    match named.iter().position(|named| !named) {
-        Some(i) => Err(format!(
-            "{} is not a legacy stylesheet of {} (\"legacy\" in the config, as of the last `cargo tw manifest`)",
-            stylesheets[i].as_ref().display(),
-            manifests.iter().map(|m| m.display().to_string()).collect::<Vec<_>>().join(", ")
-        )),
-        None => Ok(files),
-    }
 }
 
 #[cfg(test)]

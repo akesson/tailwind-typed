@@ -9,6 +9,12 @@ use std::process::Command;
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 /// A workspace of crates, each with `src/lib.rs`.
+///
+/// The workspaces share a target directory, where crates of the same name
+/// and place in two workspaces are one crate to cargo: each would find the
+/// other's build in place of its own, and take a changed file for one that
+/// is compiled already. So a crate whose build a test follows has a name no
+/// other test uses.
 struct Workspace {
     root: PathBuf,
 }
@@ -93,19 +99,36 @@ impl Workspace {
 
     /// `cargo check` of the crate as it is, with `env` set.
     fn check_again(&self, krate: &str, env: &[(&str, &str)]) -> Checked {
+        let out = self.cargo_check(krate, env, "human");
+        Checked { ok: out.status.success(), stderr: String::from_utf8_lossy(&out.stderr).replace('\\', "/") }
+    }
+
+    /// Whether cargo has nothing to compile for the crate as it is.
+    fn is_fresh(&self, krate: &str) -> bool {
+        let out = self.cargo_check(krate, &[], "json");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let name = krate.rsplit('/').next().unwrap();
+        let messages = String::from_utf8(out.stdout).unwrap();
+        let mut messages = messages.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+        let artifact = messages.find(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == name);
+        artifact.expect("the crate is checked")["fresh"].as_bool().unwrap()
+    }
+
+    /// `cargo check` of the crate, with `env` set and its messages in `format`.
+    fn cargo_check(&self, krate: &str, env: &[(&str, &str)], format: &str) -> std::process::Output {
         // One target directory for every workspace here and every run: the
         // dependencies are compiled once. Next to trybuild's.
         let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("../tests/projects");
-        let out = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-            .args(["check", "--offline", "--quiet", "--color", "never", "-p", krate.rsplit('/').next().unwrap()])
+        Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .args(["check", "--offline", "--quiet", "--color", "never", "--message-format", format])
+            .args(["-p", krate.rsplit('/').next().unwrap()])
             .current_dir(&self.root)
             .env("CARGO_TARGET_DIR", target)
             // What this repository's own tests are given.
             .env_remove("TAILWIND_TYPED_MANIFEST")
             .envs(env.iter().copied())
             .output()
-            .expect("cargo runs");
-        Checked { ok: out.status.success(), stderr: String::from_utf8_lossy(&out.stderr).replace('\\', "/") }
+            .expect("cargo runs")
     }
 }
 
@@ -193,33 +216,58 @@ fn a_link_names_the_projects_of_a_crate() {
     ws.check_again("shared", &[]).fails_with(&["/tailwind-typed.json: \"project\" names", "which does not exist"]);
 }
 
-/// Cargo compiles the crate again when the manifest or what it was generated
-/// from changes, and a manifest that no longer goes with its inputs is an error.
+/// Cargo compiles the crate again when the manifest or one of its sources
+/// changes, and a manifest that no longer goes with its sources is an error.
 #[test]
 fn a_build_follows_the_manifest_and_its_inputs() {
-    let ws = Workspace::new("follows", &["app"]);
-    ws.project("app");
-    ws.check("app", GOOD).ok();
+    let ws = Workspace::new("follows", &["shop"]);
+    ws.project("shop");
+    ws.check("shop", GOOD).ok();
 
     // The manifest changed: `flex` is now a collision.
-    ws.change_manifest("app", |m| m["collisions"]["flex"] = "legacy `.flex` also sets `gap: 1rem`".into());
-    ws.check_again("app", &[])
+    ws.change_manifest("shop", |m| m["collisions"]["flex"] = "legacy `.flex` also sets `gap: 1rem`".into());
+    ws.check_again("shop", &[])
         .fails_with(&["`flex` collides with a legacy class: legacy `.flex` also sets `gap: 1rem`"]);
-    ws.project("app");
-    ws.check_again("app", &[]).ok();
+    ws.project("shop");
+    ws.check_again("shop", &[]).ok();
 
     // The stylesheet changed since the manifest was generated: once per crate.
-    let css = std::fs::read_to_string(ws.root.join("app/tailwind.css")).unwrap();
-    ws.write("app/tailwind.css", &format!("{css}\n@theme {{ --color-brand: #123456; }}\n"));
-    let stale = ws.check("app", &format!("{GOOD}pub const B: Tw = tw!(\"p-2\");\n"));
+    let css = std::fs::read_to_string(ws.root.join("shop/tailwind.css")).unwrap();
+    ws.write("shop/tailwind.css", &format!("{css}\n@theme {{ --color-brand: #123456; }}\n"));
+    let stale = ws.check("shop", &format!("{GOOD}pub const B: Tw = tw!(\"p-2\");\n"));
     stale.fails_with(&[
         "tw-manifest.json is stale: tailwind.css changed since it was generated; regenerate it with `cargo tw manifest`",
     ]);
     assert_eq!(stale.stderr.matches("is stale").count(), 1, "{}", stale.stderr);
-    ws.write("app/tailwind.css", &css);
-    ws.check_again("app", &[]).ok();
+    ws.write("shop/tailwind.css", &css);
+    ws.check_again("shop", &[]).ok();
 
     // So did the config, in a field the manifest is derived from.
-    ws.write("app/tailwind-typed.json", "{ \"tailwind_version\": \"4.1.5\", \"input\": \"tailwind.css\" }\n");
-    ws.check_again("app", &[]).fails_with(&["tw-manifest.json is stale: tailwind-typed.json changed"]);
+    ws.write("shop/tailwind-typed.json", "{ \"tailwind_version\": \"4.1.5\", \"input\": \"tailwind.css\" }\n");
+    ws.check_again("shop", &[]).fails_with(&["tw-manifest.json is stale: tailwind-typed.json changed"]);
+}
+
+/// A legacy stylesheet may be what a build script writes, in a crate that
+/// this one doesn't depend on: when this one is compiled, the stylesheet is
+/// then the one of an earlier build (of another branch, or from a cache). So
+/// the macros don't say whether the manifest is the one for it (`cargo tw
+/// check` does), and cargo doesn't compile the crate again when it changes.
+#[test]
+fn a_build_does_not_follow_a_legacy_stylesheet() {
+    let ws = Workspace::new("legacy", &["site"]);
+    ws.project("site");
+    // Not the one the manifest was generated from: Tailwind has `flex` too.
+    let css = std::fs::read_to_string(ws.root.join("site/legacy.css")).unwrap();
+    let edited = css.replace(".flex { display: flex; }", ".flex { display: inline-flex; }");
+    assert_ne!(edited, css);
+    ws.write("site/legacy.css", &edited);
+    ws.check("site", GOOD).ok();
+    assert!(ws.is_fresh("site"));
+
+    ws.write("site/legacy.css", &css);
+    assert!(ws.is_fresh("site"), "an edit to the legacy stylesheet compiles nothing");
+    // Unlike a source of the manifest, even one written again as it was.
+    let source = std::fs::read_to_string(ws.root.join("site/tailwind.css")).unwrap();
+    ws.write("site/tailwind.css", &source);
+    assert!(!ws.is_fresh("site"));
 }

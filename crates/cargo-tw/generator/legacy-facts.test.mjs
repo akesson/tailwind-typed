@@ -57,6 +57,26 @@ assert.equal(contentHash('a\r\nb\n'), contentHash(Buffer.from('a\nb\n')))
   write('legacy.css', ':root { --gap: 1px 2px }\n.card .flex { margin: 1px auto }\n')
   const changed = generate('--check')
   assert.ok(!changed.ok && changed.output.includes('legacy (legacy.css)'), changed.output)
+
+  // A stylesheet that isn't read as PostCSS reads it is in the manifest by
+  // its bytes. It is still a legacy stylesheet, not an input: the macro
+  // checks the inputs, and a legacy stylesheet may be a build output.
+  const byBytes = (css) => {
+    write('legacy.css', css)
+    const run = generate()
+    assert.ok(run.ok, run.output)
+    const { legacy, inputs } = JSON.parse(fs.readFileSync(path.join(dir, 'tw-manifest.json'), 'utf8'))
+    assert.deepEqual(legacy, { 'legacy.css': 'bytes:' + contentHash(Buffer.from(css)) })
+    assert.deepEqual(Object.keys(inputs), ['tailwind.css'])
+    // Any edit counts.
+    write('legacy.css', css + '/* built */\n')
+    const edited = generate('--check')
+    assert.ok(!edited.ok && edited.output.includes('legacy (legacy.css)'), edited.output)
+  }
+  // No facts: an unquoted url() with a quote in it.
+  byBytes(".card .flex { background: url(data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>) }\n")
+  // A class Tailwind has too that the facts don't have: written with an escape.
+  byBytes('.fl\\65x { display: flex }\n')
   fs.rmSync(dir, { recursive: true })
 }
 console.log(`ok: ${cases.length} cases`)

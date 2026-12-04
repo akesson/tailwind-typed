@@ -59,7 +59,10 @@ pub struct Manifest {
     pub inputs: BTreeMap<String, String>,
     /// Legacy stylesheets the manifest was generated from, relative to the
     /// manifest, each with the hash of what the manifest takes from it
-    /// ([`Manifest::legacy_digest`]): other changes to them don't make it stale.
+    /// ([`Manifest::legacy_digest`]): other changes to them don't make it
+    /// stale. One that the generator couldn't read that way has `bytes:` and
+    /// its [`content_hash`]. (A legacy stylesheet that Tailwind's input
+    /// imports too is in `inputs`.)
     #[serde(default)]
     pub legacy: BTreeMap<String, String>,
     /// The classes in the legacy stylesheets that Tailwind has too.
@@ -219,11 +222,16 @@ impl Manifest {
         &self.prop_sets[set as usize]
     }
 
-    /// Every file the manifest was generated from (the config, the inputs
-    /// and the legacy stylesheets), relative to the manifest's directory.
+    /// The sources the manifest was generated from (the config and the
+    /// inputs), relative to the manifest's directory.
+    pub fn source_paths(&self) -> impl Iterator<Item = &str> {
+        self.config.iter().map(|c| c.path.as_str()).chain(self.inputs.keys().map(String::as_str))
+    }
+
+    /// Every file the manifest was generated from (the sources and the
+    /// legacy stylesheets), relative to the manifest's directory.
     pub fn input_paths(&self) -> impl Iterator<Item = &str> {
-        let files = self.inputs.keys().chain(self.legacy.keys());
-        self.config.iter().map(|c| c.path.as_str()).chain(files.map(String::as_str))
+        self.source_paths().chain(self.legacy.keys().map(String::as_str))
     }
 
     /// Whether `name` could be a class Tailwind generates: a listed class, or
@@ -247,24 +255,18 @@ impl Manifest {
         Some(content_hash(&facts))
     }
 
-    /// What the legacy stylesheet `rel` (as in `legacy`) is to this manifest
-    /// as it is now, given the manifest's directory: its
-    /// [`Manifest::legacy_digest`], `-` when it doesn't exist, `?` when it
-    /// does but has no digest (not a stylesheet that can be read). It changes
-    /// when an edit to the stylesheet matters to the manifest, and only then:
-    /// what [`legacy_digests_path`] holds.
-    pub fn legacy_state(&self, dir: &std::path::Path, rel: &str) -> String {
-        match std::fs::read(dir.join(rel)) {
-            Ok(css) => self.legacy_digest(&css).unwrap_or_else(|| "?".into()),
-            Err(_) => "-".into(),
-        }
-    }
-
-    /// Inputs that changed since the manifest was generated (for the config,
-    /// one of its recorded fields; for a legacy stylesheet, what the manifest
-    /// takes from it), given the manifest's directory. Missing files are not
-    /// reported: a legacy stylesheet may be a build output that doesn't exist yet.
-    pub fn stale_inputs(&self, dir: &std::path::Path) -> Vec<&str> {
+    /// The sources ([`Manifest::source_paths`]) that changed since the
+    /// manifest was generated (for the config, one of its recorded fields),
+    /// given the manifest's directory. Missing files are not reported.
+    ///
+    /// What the macros report. Not the legacy stylesheets: one may be the
+    /// output of a build script that has yet to run when a crate is compiled,
+    /// and is then missing or the one of an earlier build, so only
+    /// `cargo tw` says whether the manifest is the one for them
+    /// ([`Manifest::stale_inputs`]). (One that is in `inputs` is a source:
+    /// Tailwind's input imports it too, or the manifest is of a generator
+    /// before 0.2.2.)
+    pub fn stale_sources(&self, dir: &std::path::Path) -> Vec<&str> {
         let config = self.config.iter().filter(|c| {
             let Ok(text) = std::fs::read_to_string(dir.join(&c.path)) else { return false };
             let Ok(serde_json::Value::Object(now)) = serde_json::from_str(&text) else { return true };
@@ -274,30 +276,25 @@ impl Manifest {
             .inputs
             .iter()
             .filter(|(rel, hash)| std::fs::read(dir.join(rel)).is_ok_and(|b| content_hash(&b) != **hash));
-        let legacy = self.legacy.iter().filter(|(rel, digest)| {
-            std::fs::read(dir.join(rel)).is_ok_and(|b| self.legacy_digest(&b).as_ref() != Some(*digest))
-        });
-        config.map(|c| c.path.as_str()).chain(files.chain(legacy).map(|(rel, _)| rel.as_str())).collect()
+        config.map(|c| c.path.as_str()).chain(files.map(|(rel, _)| rel.as_str())).collect()
     }
-}
 
-/// The file that holds the [`Manifest::legacy_state`] of a manifest's legacy
-/// stylesheets, when the build keeps one
-/// ([`crate::project::write_legacy_digests`]): next to the manifest,
-/// `tw-manifest.json.legacy`. For the stylesheets it names
-/// ([`legacy_digests`]), the macro makes cargo rebuild a crate when the file
-/// changes, instead of at every edit to the stylesheet.
-pub fn legacy_digests_path(manifest: &std::path::Path) -> std::path::PathBuf {
-    let mut name = manifest.file_name().unwrap_or_default().to_os_string();
-    name.push(".legacy");
-    manifest.with_file_name(name)
-}
-
-/// What a digests file ([`legacy_digests_path`]) with the content `file`
-/// says: the stylesheets it speaks for (as in [`Manifest::legacy`]), each with
-/// its [`Manifest::legacy_state`]. A line is `<state> <stylesheet>`.
-pub fn legacy_digests(file: &str) -> impl Iterator<Item = (&str, &str)> {
-    file.lines().filter_map(|line| line.split_once(' ')).map(|(state, rel)| (rel, state))
+    /// Inputs that changed since the manifest was generated: the sources
+    /// ([`Manifest::stale_sources`]) and the legacy stylesheets (what the
+    /// manifest takes from one), given the manifest's directory. Missing
+    /// files are not reported: a legacy stylesheet may be a build output
+    /// that doesn't exist yet.
+    pub fn stale_inputs(&self, dir: &std::path::Path) -> Vec<&str> {
+        let legacy = self.legacy.iter().filter(|(rel, digest)| {
+            std::fs::read(dir.join(rel)).is_ok_and(|b| match digest.strip_prefix("bytes:") {
+                Some(hash) => content_hash(&b) != hash,
+                None => self.legacy_digest(&b).as_ref() != Some(*digest),
+            })
+        });
+        let mut stale = self.stale_sources(dir);
+        stale.extend(legacy.map(|(rel, _)| rel.as_str()));
+        stale
+    }
 }
 
 /// FNV-1a (32 bit) of `bytes` with every CRLF read as LF, as 8 hex digits: the

@@ -183,8 +183,18 @@ those files change. In a build the error is reported once per crate, at its firs
 other calls are still checked against the stale manifest, so their errors may be outdated until you
 regenerate. rust-analyzer shows it at every call.
 
-A legacy stylesheet is hashed by what the manifest takes from it, not by its bytes, so most edits
-to it leave the manifest fresh:
+The macros don't look at the legacy stylesheets: only `cargo tw` says whether the manifest is the
+one for them (`cargo tw check`, and every command that reads the manifest). A legacy stylesheet is
+often what a build script writes, and a crate that doesn't depend on the script's crate may be
+compiled before the script has run. The stylesheet it would find is then the one of an earlier
+build (of another branch, or from a CI cache), which a macro can't tell from one that was edited
+after the manifest was generated. So an edit to a legacy stylesheet neither fails a build nor
+rebuilds a crate: run `cargo tw check` before a commit and in CI, after the build that writes the
+stylesheet. (A legacy stylesheet that Tailwind's input imports as well is an input like the others:
+its bytes change what Tailwind generates.)
+
+For `cargo tw`, a legacy stylesheet is hashed by what the manifest takes from it, not by its
+bytes, so most edits to it leave the manifest fresh:
 
 ```css
 .card__title { padding: 8px }      /* was 4px: not stale, Tailwind has no `card__title` */
@@ -198,35 +208,10 @@ custom properties are read with `var()`, and the names of the classes Tailwind c
 `allow_legacy_classes`, any new class does). A comment or a run of whitespace reads as one space,
 and as none around a rule, so a dev build of the stylesheet with a source map and a release build
 without one are the same. A minified build is not: `display:flex` is not `display: flex`. A
-stylesheet that Tailwind's input imports as well, or one with an unclosed block or string, is
-hashed by its bytes.
-
-Cargo can't tell such edits apart: it rebuilds every crate that uses `tw!` when a legacy stylesheet
-changes at all, and only then does the macro find the manifest fresh. If a build script writes the
-stylesheet, let it say when an edit matters, right after writing it:
-
-```rust
-// build.rs of the crate that writes the legacy stylesheet, with
-// `tailwind-typed-core` among its [build-dependencies]
-std::fs::write("gen/index.css", css)?;
-for file in tailwind_typed_core::project::write_legacy_digests("../tailwind-typed.json", &["gen/index.css"])? {
-    // With the script's other `rerun-if-changed` lines: a deleted file comes back at the next build.
-    println!("cargo::rerun-if-changed={}", file.display());
-}
-```
-
-This keeps a `tw-manifest.json.legacy` next to the manifest: the hash above for each stylesheet the
-call names, as it is now, rewritten only when one changes. For those stylesheets, cargo rebuilds the
-`tw!` crates when that file changes instead of when the stylesheet does: the `card__title` edit above
-rebuilds none of them, the `.flex` edit all of them (with the stale error). A legacy stylesheet that
-no call names (one edited by hand) is followed by its bytes as before. The file is a build output,
-so keep it out of git. Once it names a stylesheet it has to be kept: an edit to that stylesheet that
-`write_legacy_digests` isn't called after is not seen until something else rebuilds the crate.
-Delete the file to go back. The build in which the file first appears (or comes back) rebuilds the
-`tw!` crates once more.
-
-Either way, a crate that doesn't depend on the one with the build script may be compiled before
-the script has run, and then meets the new stylesheet at the next build.
+stylesheet the generator can't read this way is hashed by its bytes, so that every edit to it makes
+the manifest stale: one with an unquoted `url(…)` that has a quote or a parenthesis in it, or with
+rules nested deeper than 64. A class Tailwind has too that is written with an escape (`.fl\65x`)
+does that to every legacy stylesheet.
 
 `tests/exact.rs` compares the macro's answers against real Tailwind for 21,408 utilities (the class
 strings of a real app, anonymized, plus every root × value shape, including roots new in 4.3) and
@@ -313,8 +298,8 @@ disagreements.
    In CI, run `cargo tw check`: it fails if the manifest is stale (and says which entries
    changed), a literal is unsorted, the inline file is outdated, or `cargo-tw` is newer than
    the `tailwind-typed` in `Cargo.lock` or from another release line (an older one only warns). `cargo tw manifest --report` lists legacy elements that Tailwind already
-   styles. The legacy CSS must exist first, so if it's a build output, run the check after the build
-   (a missing legacy file doesn't make the macro report the manifest stale).
+   styles. The legacy CSS must exist first and be the current one, so if it's a build output, run
+   the check after the build.
 5. Depend on `tailwind-typed`: `cargo add tailwind-typed@0.2` (with `--features dioxus` for
    `class: tw!(…)` in rsx). The macro checks a crate against the manifest of its project: the
    nearest `tailwind-typed.json` (or `tw-manifest.json`) in the crate's directory or its parents

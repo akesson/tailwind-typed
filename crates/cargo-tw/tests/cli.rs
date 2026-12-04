@@ -669,7 +669,10 @@ fn manifest_dead_and_install() {
     // An input that changed since: the manifest no longer answers for the project.
     dir.write("legacy.css", ".card { border: 2px solid; }\n");
     dir.tw(&["manifest", "--check"]).fails();
-    dir.tw(&["dead"]).fails().stderr("tw-manifest.json is stale: ").stderr("regenerate it with `cargo tw manifest`");
+    dir.tw(&["dead"])
+        .fails()
+        .stderr("tw-manifest.json is stale: legacy.css changed")
+        .stderr("regenerate it with `cargo tw manifest`");
 
     // A version that can't be installed is refused before npm sees it.
     dir.write("tailwind-typed.json", "{ \"tailwind_version\": \"4.1.5 || evil\", \"input\": \"tailwind.css\" }\n");
