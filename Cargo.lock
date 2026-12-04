@@ -41,7 +41,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "cargo-tw"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ignore",
  "proc-macro2",
@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "tailwind-typed"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dioxus-core",
  "tailwind-typed-macros",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "tailwind-typed-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "quote",
  "serde",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "tailwind-typed-macros"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "proc-macro2",
  "quote",

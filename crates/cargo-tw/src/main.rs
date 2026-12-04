@@ -17,7 +17,8 @@
 //! `"project"`) stands for its projects, and `--all` for every project in the
 //! Cargo workspace: the command runs for each. Sources are the `.rs` files
 //! under the config's directory and under the directories linked to it,
-//! honoring `.gitignore`.
+//! honoring `.gitignore`. What there is to report in a crate of several
+//! projects is reported under the first of them that the command runs for.
 
 mod generator;
 mod literals;
@@ -195,7 +196,7 @@ fn run(args: Args) -> Result<bool, String> {
         if named {
             println!("{}{}:", if i > 0 { "\n" } else { "" }, rel(&cwd, config));
         }
-        ok &= run_in(&args, config, named).unwrap_or_else(|e| {
+        ok &= run_in(&args, config, &configs).unwrap_or_else(|e| {
             eprintln!("error: {e}");
             false
         });
@@ -209,10 +210,11 @@ fn cwd() -> PathBuf {
     std::env::current_dir().ok().and_then(|d| canonical(&d).ok()).unwrap_or_default()
 }
 
-/// Runs the command for the project `config` (canonical), which with
-/// `several` is one of those the command runs for.
-fn run_in(args: &Args, config: &Path, several: bool) -> Result<bool, String> {
+/// Runs the command for the project `config` (canonical), one of `run`: the
+/// projects the command runs for.
+fn run_in(args: &Args, config: &Path, run: &[PathBuf]) -> Result<bool, String> {
     let check = args.check;
+    let several = args.all || run.len() > 1;
     match args.cmd.as_str() {
         "manifest" => {
             let flags = [(args.check, "--check"), (args.report, "--report")];
@@ -225,7 +227,12 @@ fn run_in(args: &Args, config: &Path, several: bool) -> Result<bool, String> {
         _ => {}
     }
     // With `--all`, a broken link is already reported.
-    let project = Project::new(config.to_path_buf(), !args.all)?;
+    let project = Project::new(config.to_path_buf(), !args.all, run)?;
+    if matches!(args.cmd.as_str(), "fmt" | "lint" | "migrate" | "check") {
+        for (dir, first) in project.reported_elsewhere() {
+            println!("{} is covered under {}", project.rel(dir), project.rel(first));
+        }
+    }
     match args.cmd.as_str() {
         "fmt" => fmt(&project, check),
         // Not every project of a workspace writes an inline file.
@@ -282,13 +289,16 @@ struct Project {
     /// crates against this project's manifest. With each, the configs of all
     /// the projects its link names (this one among them).
     linked: Vec<(PathBuf, Vec<PathBuf>)>,
+    /// The configs of the projects the command runs for (this one among them).
+    run: Vec<PathBuf>,
     /// The directory the command is run in: messages name files as seen from it.
     cwd: PathBuf,
 }
 
 impl Project {
-    /// `config` is canonical. With `warn`, a link that can't be read is reported.
-    fn new(config: PathBuf, warn: bool) -> Result<Project, String> {
+    /// `config` is canonical, and one of `run`: the configs of the projects
+    /// the command runs for. With `warn`, a link that can't be read is reported.
+    fn new(config: PathBuf, warn: bool, run: &[PathBuf]) -> Result<Project, String> {
         let root = config.parent().expect("a file has a parent").to_path_buf();
         let mut linked = Vec::new();
         // Links can be anywhere in the Cargo workspace.
@@ -307,7 +317,7 @@ impl Project {
             }
         }
         linked.sort();
-        Ok(Project { config, root, linked, cwd: cwd() })
+        Ok(Project { config, root, linked, run: run.to_vec(), cwd: cwd() })
     }
 
     /// The project's source files with one of `exts`, honoring .gitignore: the
@@ -343,6 +353,28 @@ impl Project {
         dirs.filter(|(dir, _)| file.starts_with(dir))
             .max_by_key(|(dir, _)| dir.components().count())
             .map_or(own.1, |(_, configs)| configs)
+    }
+
+    /// Whether this project is the one that reports what concerns all of
+    /// `projects` (configs, this one among them): the first of them that the
+    /// command runs for. So a finding in a crate of several projects is
+    /// reported once, however many of them the command runs for.
+    fn first_of(&self, projects: &[PathBuf]) -> bool {
+        projects.iter().find(|c| self.run.contains(c)) == Some(&self.config)
+    }
+
+    /// Whether this project reports the findings in `file`, one of its sources.
+    fn reports(&self, file: &Path) -> bool {
+        self.first_of(self.projects_of(file))
+    }
+
+    /// The linked directories whose findings another project of this run
+    /// reports, each with that project's config.
+    fn reported_elsewhere(&self) -> impl Iterator<Item = (&PathBuf, &PathBuf)> {
+        self.linked.iter().filter_map(|(dir, configs)| {
+            let first = configs.iter().find(|c| self.run.contains(c))?;
+            (*first != self.config).then_some((dir, first))
+        })
     }
 }
 
@@ -499,7 +531,7 @@ fn put_back(run: &str, sorted: &[String]) -> String {
 /// order of its first project, whichever of its projects the command runs for.
 fn fmt(project: &Project, check: bool) -> Result<bool, String> {
     let mut by_config: BTreeMap<&PathBuf, Vec<_>> = BTreeMap::new();
-    for file in literal_files(project) {
+    for file in literal_files(project).into_iter().filter(|file| project.reports(&file.0)) {
         by_config.entry(&project.projects_of(&file.0)[0]).or_default().push(file);
     }
     let (mut changed, mut skipped) = (0, 0);
@@ -713,7 +745,7 @@ fn dead(project: &Project) -> Result<bool, String> {
 fn lint(project: &Project) -> Result<bool, String> {
     let mut raw = 0;
     let mut unchecked = 0;
-    for path in project.sources(&["rs"]) {
+    for path in project.sources(&["rs"]).into_iter().filter(|path| project.reports(path)) {
         let Ok(src) = std::fs::read_to_string(&path) else { continue };
         if !src.contains("class") && !src.contains("unchecked") {
             continue;
@@ -879,7 +911,9 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
 
     let (mut wrapped, mut left) = (0, 0);
     let mut edited = Vec::new();
-    for (path, src, found, verdicts, _) in files {
+    // The strings of a file that another project of this run reports count
+    // above (they will be wrapped), and are wrapped and listed there.
+    for (path, src, found, verdicts, _) in files.into_iter().filter(|file| project.reports(&file.0)) {
         let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for (attr, verdict) in found.iter().zip(verdicts) {
             match verdict {
@@ -931,6 +965,7 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
     // `tw!` needs the dependency: say which crates that use it (or will, once
     // their strings are wrapped) can't name it yet.
     let mut using: Vec<PathBuf> = literal_files(project).into_iter().map(|(path, ..)| path).collect();
+    using.retain(|path| project.reports(path));
     using.extend(edited);
     let missing = cargo_metadata(&project.root).map(|m| without_dependency(&m, &using)).unwrap_or_default();
     if !missing.is_empty() {
@@ -1190,7 +1225,8 @@ fn check_all(project: &Project) -> Result<bool, String> {
         ok &= lint(project)?;
     }
     if let Some(metadata) = cargo_metadata(&project.root) {
-        for found in compiled_elsewhere(&metadata, &project.config) {
+        let found = compiled_elsewhere(&metadata, &project.config);
+        for found in found.iter().filter(|found| project.first_of(&found.projects)) {
             ok = false;
             let list = |paths: &[PathBuf]| paths.iter().map(|p| project.rel(p)).collect::<Vec<_>>().join(" and ");
             // An app's stylesheet says more than its project's config.
@@ -1369,7 +1405,7 @@ mod tests {
         // As run in the workspace root.
         let project = |config: &str| super::Project {
             cwd: root.clone(),
-            ..super::Project::new(root.join(config), true).unwrap()
+            ..super::Project::new(root.join(config), true, &[root.join(config)]).unwrap()
         };
         let names = |p: &super::Project, files: Vec<std::path::PathBuf>| -> Vec<String> {
             files.iter().map(|f| p.rel(f).replace('\\', "/")).collect()
@@ -1400,7 +1436,19 @@ mod tests {
         assert_eq!(app.projects_of(&root.join("pages/cart/src/lib.rs")), std::slice::from_ref(&app_config));
         assert_eq!(app.projects_of(&root.join("pages/shared/src/lib.rs")), both);
         assert_eq!(top.projects_of(&root.join("pages/shared/src/lib.rs")), both);
-        assert_eq!(top.projects_of(&root.join("src/lib.rs")), [top_config]);
+        assert_eq!(top.projects_of(&root.join("src/lib.rs")), std::slice::from_ref(&top_config));
+        // A project run on its own reports all its sources. With the other
+        // project of a shared crate in the run, the crate's first one does.
+        let shared = root.join("pages/shared/src/lib.rs");
+        assert!(app.reports(&shared) && top.reports(&shared));
+        assert_eq!(top.reported_elsewhere().count(), 0);
+        let all =
+            |config: &str| super::Project { run: vec![top_config.clone(), app_config.clone()], ..project(config) };
+        let (app, top) = (all("app/tailwind-typed.json"), all("tailwind-typed.json"));
+        assert!(app.reports(&shared) && !top.reports(&shared));
+        assert!(app.reports(&root.join("pages/cart/src/lib.rs")) && top.reports(&root.join("src/lib.rs")));
+        assert_eq!(top.reported_elsewhere().collect::<Vec<_>>(), [(&root.join("pages/shared"), &app_config)]);
+        assert_eq!(app.reported_elsewhere().count(), 0);
         // Run inside a linked crate: files are named as seen from there.
         let inside = super::Project { cwd: root.join("pages/cart"), ..project("app/tailwind-typed.json") };
         assert_eq!(

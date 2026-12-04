@@ -194,11 +194,11 @@ disagreements.
    together, and `cargo tw check` fails when they differ):
 
    ```sh
-   cargo binstall cargo-tw@0.2.0          # prebuilt binary (Linux, macOS, Windows)
-   cargo install cargo-tw@0.2.0 --locked  # or built from source
+   cargo binstall cargo-tw@0.2.1          # prebuilt binary (Linux, macOS, Windows)
+   cargo install cargo-tw@0.2.1 --locked  # or built from source
    ```
 
-   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.2.0 cargo-tw`
+   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.2.1 cargo-tw`
    (`cargo binstall --git … cargo-tw` for the binary).
 
    It embeds the Node generator and installs `tailwindcss` and `@tailwindcss/oxide` of the version in
@@ -358,8 +358,19 @@ to the app whose CSS it ships: link its directory to that project, as for a crat
 | `cargo tw install` | install the generator for the configured Tailwind into the user cache (for CI images) |
 
 Every command but `init` takes `--all`: it runs for every project in the Cargo workspace, each
-under its config's path (`cargo tw fmt --all`, `cargo tw manifest --all`). A crate that belongs to
-several projects is then covered once per project.
+under its config's path (`cargo tw fmt --all`, `cargo tw manifest --all`). What there is to report
+in a crate of several projects (literals to sort, class strings that are unchecked or can be wrapped,
+a missing dependency, an app of another project that compiles it) is then listed once, under the
+first project of its link, and the crate's other projects say where:
+
+```
+crates/apps/admin/tailwind-typed.json:
+crates/pages/login is covered under crates/apps/shop/tailwind-typed.json
+all class literals are in Tailwind order
+```
+
+The same holds for a command run inside such a crate. Run for one project alone, it reports all of
+that project's crates.
 
 `cargo tw --help` and `--version` work anywhere. An unknown flag, a flag the command doesn't take
 or a stray argument is an error (exit code 2) and nothing is written, so a typo like `--chekc`
