@@ -4,7 +4,8 @@
 //! A project is a `tailwind-typed.json` with its manifest. A
 //! `tailwind-typed.json` that holds only `"project": "<path>"` is a link: the
 //! code under it belongs to the project at that path (a crate that is compiled
-//! into one app but lives outside the app's directory).
+//! into one app but lives outside the app's directory). With a list of paths
+//! it belongs to each of those projects (a crate that several apps compile).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -16,7 +17,7 @@ pub const CONFIG_FILE: &str = "tailwind-typed.json";
 /// The key that makes a `tailwind-typed.json` a link.
 const LINK_KEY: &str = "project";
 
-/// The project some code belongs to.
+/// A project some code belongs to.
 #[derive(Debug, PartialEq)]
 pub struct Project {
     /// The project's config; `None` when a manifest was found without one.
@@ -64,14 +65,23 @@ pub fn relative(from: &Path, to: &Path) -> PathBuf {
     }
 }
 
-/// The project config that `config` stands for, with its content: `config`
-/// itself, or for a link, the config it names (a `tailwind-typed.json`, or the
-/// directory of one).
-pub fn resolve_config(config: &Path) -> Result<(PathBuf, serde_json::Value), String> {
+/// The project configs that `config` stands for, each with its content:
+/// `config` itself, or for a link, the configs it names (each a
+/// `tailwind-typed.json`, or the directory of one).
+pub fn resolve_config(config: &Path) -> Result<Vec<(PathBuf, serde_json::Value)>, String> {
     let cfg = read(config)?;
-    let Some(target) = cfg.get(LINK_KEY) else { return Ok((config.to_path_buf(), cfg)) };
+    let Some(targets) = cfg.get(LINK_KEY) else { return Ok(vec![(config.to_path_buf(), cfg)]) };
     let fail = |what: &str| Err(format!("{}: {what}", config.display()));
-    let Some(target) = target.as_str() else { return fail("\"project\" must be a path") };
+    let targets: Vec<&str> = match targets {
+        serde_json::Value::String(one) => vec![one],
+        serde_json::Value::Array(list) if !list.is_empty() => {
+            match list.iter().map(serde_json::Value::as_str).collect::<Option<_>>() {
+                Some(paths) => paths,
+                None => return fail("\"project\" must be a path or a list of paths"),
+            }
+        }
+        _ => return fail("\"project\" must be a path or a list of paths"),
+    };
     if cfg.as_object().is_some_and(|o| o.len() > 1) {
         return fail(
             "a config with \"project\" is a link to that project and can't have settings of its own; \
@@ -79,18 +89,24 @@ pub fn resolve_config(config: &Path) -> Result<(PathBuf, serde_json::Value), Str
         );
     }
     let dir = config.parent().unwrap_or(Path::new(""));
-    let mut target = normalize(&dir.join(target));
-    if target.is_dir() {
-        target.push(CONFIG_FILE);
+    let mut projects: Vec<(PathBuf, serde_json::Value)> = Vec::new();
+    for target in targets {
+        let mut target = normalize(&dir.join(target));
+        if target.is_dir() {
+            target.push(CONFIG_FILE);
+        }
+        if !target.is_file() {
+            return fail(&format!("\"project\" names {}, which does not exist", target.display()));
+        }
+        let cfg = read(&target)?;
+        if cfg.get(LINK_KEY).is_some() {
+            return fail(&format!("\"project\" names {}, which is a link itself", target.display()));
+        }
+        if !projects.iter().any(|(p, _)| *p == target) {
+            projects.push((target, cfg));
+        }
     }
-    if !target.is_file() {
-        return fail(&format!("\"project\" names {}, which does not exist", target.display()));
-    }
-    let cfg = read(&target)?;
-    if cfg.get(LINK_KEY).is_some() {
-        return fail(&format!("\"project\" names {}, which is a link itself", target.display()));
-    }
-    Ok((target, cfg))
+    Ok(projects)
 }
 
 /// Where the project of `config` (with content `cfg`) keeps its manifest:
@@ -105,23 +121,28 @@ pub fn manifest_path(config: &Path, cfg: &serde_json::Value) -> PathBuf {
     }
 }
 
-/// The project of the code in `dir`: decided by the nearest directory, `dir`
-/// or a parent, that has a `tailwind-typed.json` (a project or a link to one)
-/// or a `tw-manifest.json`. `None` if there is none.
-pub fn project_of(dir: &Path) -> Result<Option<Project>, String> {
+/// The projects of the code in `dir`: decided by the nearest directory, `dir`
+/// or a parent, that has a `tailwind-typed.json` (a project, or a link to one
+/// or several) or a `tw-manifest.json`. Empty if there is none.
+pub fn projects_of(dir: &Path) -> Result<Vec<Project>, String> {
     for d in dir.ancestors() {
         let config = d.join(CONFIG_FILE);
         if config.is_file() {
-            let (project, cfg) = resolve_config(&config)?;
-            let link = (project != config).then_some(config);
-            return Ok(Some(Project { manifest: manifest_path(&project, &cfg), config: Some(project), link }));
+            return Ok(resolve_config(&config)?
+                .into_iter()
+                .map(|(project, cfg)| Project {
+                    manifest: manifest_path(&project, &cfg),
+                    link: (project != config).then(|| config.clone()),
+                    config: Some(project),
+                })
+                .collect());
         }
         let manifest = d.join(MANIFEST_FILE);
         if manifest.is_file() {
-            return Ok(Some(Project { config: None, manifest, link: None }));
+            return Ok(vec![Project { config: None, manifest, link: None }]);
         }
     }
-    Ok(None)
+    Ok(Vec::new())
 }
 
 #[cfg(test)]
@@ -154,7 +175,11 @@ mod tests {
                 ("bare/src/lib.rs", ""),
             ],
         );
-        let of = |dir: &str| project_of(&root.join(dir)).unwrap().unwrap();
+        let of = |dir: &str| {
+            let mut projects = projects_of(&root.join(dir)).unwrap();
+            assert_eq!(projects.len(), 1, "{dir}");
+            projects.remove(0)
+        };
         let ui = of("crates/ui");
         assert_eq!(ui.config, Some(root.join("tailwind-typed.json")));
         assert_eq!(ui.manifest, root.join("tw-manifest.json"));
@@ -164,7 +189,7 @@ mod tests {
         assert_eq!(shop.config, Some(root.join("apps/shop/tailwind-typed.json")));
         assert_eq!(shop.manifest, root.join("apps/shop/gen/m.json"));
         assert_eq!(of("bare/src"), Project { config: None, manifest: root.join("bare/tw-manifest.json"), link: None });
-        assert_eq!(project_of(Path::new("/")).unwrap(), None);
+        assert_eq!(projects_of(Path::new("/")).unwrap(), []);
     }
 
     #[test]
@@ -190,16 +215,49 @@ mod tests {
                 ("crates/gone/tailwind-typed.json", r#"{ "project": "../../apps/nowhere" }"#),
                 ("crates/chain/tailwind-typed.json", r#"{ "project": "../pages" }"#),
                 ("crates/both/tailwind-typed.json", r#"{ "project": "../../apps/shop", "input": "a.css" }"#),
+                ("apps/admin/tailwind-typed.json", r#"{ "manifest": "gen/m.json" }"#),
+                // compiled into two apps, and into what all apps share
+                (
+                    "crates/shared/tailwind-typed.json",
+                    r#"{ "project": ["../../apps/shop", "../../apps/admin/tailwind-typed.json", "../../apps/shop/", "../.."] }"#,
+                ),
+                ("crates/empty/tailwind-typed.json", r#"{ "project": [] }"#),
+                ("crates/number/tailwind-typed.json", r#"{ "project": ["../../apps/shop", 1] }"#),
             ],
         );
         let shop = root.join("apps/shop/tailwind-typed.json");
         for (dir, link) in [("crates/pages/cart/src", "crates/pages"), ("crates/file", "crates/file")] {
-            let p = project_of(&root.join(dir)).unwrap().unwrap();
+            let [p] = &projects_of(&root.join(dir)).unwrap()[..] else { panic!("{dir}: one project") };
             assert_eq!(p.config.as_ref(), Some(&shop), "{dir}");
             assert_eq!(p.manifest, root.join("apps/shop/tw-manifest.json"), "{dir}");
             assert_eq!(p.link, Some(root.join(link).join(CONFIG_FILE)), "{dir}");
         }
-        let error = |dir: &str| project_of(&root.join(dir)).unwrap_err();
+        // Each project once, in the order written.
+        let shared = projects_of(&root.join("crates/shared")).unwrap();
+        let link = Some(root.join("crates/shared").join(CONFIG_FILE));
+        assert_eq!(
+            shared,
+            [
+                Project {
+                    config: Some(shop.clone()),
+                    manifest: root.join("apps/shop/tw-manifest.json"),
+                    link: link.clone()
+                },
+                Project {
+                    config: Some(root.join("apps/admin/tailwind-typed.json")),
+                    manifest: root.join("apps/admin/gen/m.json"),
+                    link: link.clone(),
+                },
+                Project {
+                    config: Some(root.join("tailwind-typed.json")),
+                    manifest: root.join("tw-manifest.json"),
+                    link
+                },
+            ]
+        );
+        let error = |dir: &str| projects_of(&root.join(dir)).unwrap_err();
+        assert!(error("crates/empty").contains("a path or a list of paths"), "{}", error("crates/empty"));
+        assert!(error("crates/number").contains("a path or a list of paths"), "{}", error("crates/number"));
         assert!(error("crates/gone").contains("which does not exist"), "{}", error("crates/gone"));
         assert!(error("crates/chain").contains("is a link itself"), "{}", error("crates/chain"));
         assert!(error("crates/both").contains("can't have settings of its own"), "{}", error("crates/both"));

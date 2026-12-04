@@ -235,3 +235,42 @@ fn content_hash_ignores_line_endings() {
     // FNV-1a 32 test vector
     assert_eq!(content_hash(b"a"), "e40c292c");
 }
+
+/// A crate that several apps compile is checked against each app's manifest.
+#[test]
+fn a_class_list_must_pass_in_every_project() {
+    use tailwind_typed_core::check_classes_in;
+    // Another app: without the marquee animation, and with a legacy `.grid`.
+    let json = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/tw-manifest.json")).unwrap();
+    let mut other: serde_json::Value = serde_json::from_str(&json).unwrap();
+    other["classes"].as_object_mut().unwrap().remove("animate-marquee").expect("the fixture's theme has it");
+    other["collisions"]["grid"] = "legacy `.grid` also sets `gap: 1rem`".into();
+    let other = Manifest::from_json(&other.to_string()).unwrap();
+    let both = [("apps/shop/tailwind-typed.json", manifest()), ("apps/admin/tailwind-typed.json", &other)];
+    let messages = |input: &str| -> Vec<String> {
+        check_classes_in(&both, input).diagnostics.into_iter().map(|d| d.message).collect()
+    };
+
+    assert!(messages("flex p-4").is_empty());
+    // The keys are the first project's: the same as with it alone.
+    assert_eq!(check_classes_in(&both, "flex p-4").keys.len(), 2);
+    // A problem every project has is reported as it is, once.
+    assert_eq!(
+        messages("flex flexx"),
+        check(manifest(), "flex flexx").into_iter().map(|d| d.message).collect::<Vec<_>>()
+    );
+    // A problem only some have names them, in source order.
+    let found = messages("grid p-4 animate-marquee flexx");
+    assert_eq!(found.len(), 3, "{found:#?}");
+    assert!(
+        found[0].contains("`grid` collides")
+            && found[0].ends_with("(in the project of apps/admin/tailwind-typed.json)")
+    );
+    assert!(
+        found[1].contains("animate-marquee")
+            && found[1].ends_with("(in the project of apps/admin/tailwind-typed.json)")
+    );
+    assert!(found[2].contains("flexx") && !found[2].contains("in the project of"), "{}", found[2]);
+    // One project alone is `check_classes`.
+    assert_eq!(check_classes_in(&both[1..], "animate-marquee").diagnostics, check(&other, "animate-marquee"));
+}
