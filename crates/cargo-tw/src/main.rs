@@ -173,10 +173,13 @@ fn main() -> ExitCode {
 
 fn run(args: Args) -> Result<bool, String> {
     if args.cmd == "init" {
-        return init(args.config.clone(), args.input.clone());
+        return init(args.config, args.input);
     }
+    let mut ok = true;
     let configs = if args.all {
-        workspace_projects(args.config.as_deref())?
+        let (projects, readable) = workspace_projects(args.config.as_deref())?;
+        ok = readable;
+        projects
     } else {
         let config = match &args.config {
             Some(c) => c.clone(),
@@ -185,20 +188,25 @@ fn run(args: Args) -> Result<bool, String> {
         // A link (in a crate that belongs to apps elsewhere) stands for its projects.
         project::resolve_config(&config)?.iter().map(|(c, _)| canonical(c)).collect::<Result<Vec<_>, _>>()?
     };
-    let [config] = &configs[..] else {
-        // Each project under its name; one that fails doesn't stop the others.
-        let cwd = std::env::current_dir().ok().and_then(|d| canonical(&d).ok()).unwrap_or_default();
-        let mut ok = true;
-        for (i, config) in configs.iter().enumerate() {
+    // Each project under its name; one that fails doesn't stop the others.
+    let named = args.all || configs.len() > 1;
+    let cwd = cwd();
+    for (i, config) in configs.iter().enumerate() {
+        if named {
             println!("{}{}:", if i > 0 { "\n" } else { "" }, rel(&cwd, config));
-            ok &= run_in(&args, config).unwrap_or_else(|e| {
-                eprintln!("error: {e}");
-                false
-            });
         }
-        return Ok(ok);
-    };
-    run_in(&args, config)
+        ok &= run_in(&args, config).unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            false
+        });
+    }
+    Ok(ok)
+}
+
+/// The directory the command is run in. One that is gone can't be canonical:
+/// then it is empty, and paths in messages stay absolute.
+fn cwd() -> PathBuf {
+    std::env::current_dir().ok().and_then(|d| canonical(&d).ok()).unwrap_or_default()
 }
 
 /// Runs the command for the project `config` (canonical).
@@ -228,25 +236,32 @@ fn run_in(args: &Args, config: &Path) -> Result<bool, String> {
 }
 
 /// The configs (canonical) of every project in the Cargo workspace of
-/// `config`, or of the current directory.
-fn workspace_projects(config: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+/// `config`, or of the current directory, and whether every
+/// `tailwind-typed.json` there could be read: one that can't is reported, and
+/// the projects still run.
+fn workspace_projects(config: Option<&Path>) -> Result<(Vec<PathBuf>, bool), String> {
     let start = match config {
         Some(c) => canonical(c)?.parent().expect("a file has a parent").to_path_buf(),
         None => canonical(&std::env::current_dir().map_err(|e| e.to_string())?)?,
     };
     let origin = workspace_root(&start).unwrap_or(start);
-    let mut projects = Vec::new();
+    let (mut projects, mut ok) = (Vec::new(), true);
     for config in files_named(&origin, CONFIG_FILE) {
-        // A link is not a project (and a broken one is reported by the project commands).
-        if project::resolve_config(&config)?.iter().any(|(target, _)| *target == config) {
-            projects.push(config);
+        match project::resolve_config(&config) {
+            // A link is not a project.
+            Ok(targets) if targets.iter().any(|(target, _)| *target == config) => projects.push(config),
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("error: {e}");
+                ok = false;
+            }
         }
     }
     if projects.is_empty() {
         return Err(format!("no tailwind-typed.json under {}", origin.display()));
     }
     projects.sort();
-    Ok(projects)
+    Ok((projects, ok))
 }
 
 /// A project and the code that belongs to it.
@@ -284,9 +299,7 @@ impl Project {
             }
         }
         linked.sort();
-        // A directory that is gone can't be canonical: then paths stay absolute.
-        let cwd = std::env::current_dir().ok().and_then(|d| canonical(&d).ok()).unwrap_or_default();
-        Ok(Project { config, root, linked, cwd })
+        Ok(Project { config, root, linked, cwd: cwd() })
     }
 
     /// The project's source files with one of `exts`, honoring .gitignore: the
@@ -314,15 +327,14 @@ impl Project {
 
     /// The configs of the projects that `file` (one of the project's sources)
     /// is checked against: this project's, or for a file in a directory whose
-    /// link names several projects, each of theirs.
+    /// link names several projects, each of theirs. As for the macro, the
+    /// nearest directory above the file decides: the project's or a link's.
     fn projects_of(&self, file: &Path) -> &[PathBuf] {
-        let linked =
-            self.linked.iter().filter(|(dir, _)| file.starts_with(dir)).max_by_key(|(dir, _)| dir.components().count());
-        match linked {
-            // Under the project's own directory, the nearer of the two decides.
-            Some((dir, configs)) if !(file.starts_with(&self.root) && self.root.starts_with(dir)) => configs,
-            _ => std::slice::from_ref(&self.config),
-        }
+        let own = (&self.root, std::slice::from_ref(&self.config));
+        let dirs = self.linked.iter().map(|(dir, configs)| (dir, &configs[..])).chain([own]);
+        dirs.filter(|(dir, _)| file.starts_with(dir))
+            .max_by_key(|(dir, _)| dir.components().count())
+            .map_or(own.1, |(_, configs)| configs)
     }
 }
 
@@ -816,30 +828,28 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
     // wrapped, and leave the strings that then fail.
     // file -> the byte ranges of the strings to wrap
     let mut wrapping = std::collections::BTreeMap::new();
-    for (path, _, found, verdicts, _) in &files {
+    // For each of `configs`: whether a string to wrap spells a class with an emission hazard there.
+    let mut spelled = vec![false; configs.len()];
+    for (path, src, found, verdicts, projects) in &files {
         let ok = found.iter().zip(verdicts).filter(|(_, v)| v.is_ok());
-        let ranges: Vec<_> = ok.flat_map(|(attr, _)| &attr.literals).map(|r| (r.start, r.end)).collect();
-        if !ranges.is_empty() {
-            wrapping.insert(path.to_string_lossy().into_owned(), ranges);
+        let ranges: Vec<_> = ok.flat_map(|(attr, _)| &attr.literals).collect();
+        if ranges.is_empty() {
+            continue;
         }
+        let classes: Vec<String> = ranges.iter().filter_map(|r| literals::value(&src[r.start..r.end])).collect();
+        for &i in projects {
+            let emission = &manifests[i].1.emission;
+            spelled[i] |= classes.iter().flat_map(|v| v.split_whitespace()).any(|class| emission.contains_key(class));
+        }
+        let ranges: Vec<_> = ranges.iter().map(|r| (r.start, r.end)).collect();
+        wrapping.insert(path.to_string_lossy().into_owned(), ranges);
     }
-    let mut hazard = false;
-    for (index, config) in configs.iter().enumerate() {
-        let emission = &manifests[index].1.emission;
-        let spelled = files.iter().filter(|file| file.4.contains(&index)).any(|(_, src, found, verdicts, _)| {
-            let ok = found.iter().zip(verdicts).filter(|(_, v)| v.is_ok());
-            ok.flat_map(|(attr, _)| &attr.literals)
-                .filter_map(|r| literals::value(&src[r.clone()]))
-                .any(|v| v.split_whitespace().any(|class| emission.contains_key(class)))
-        });
-        if spelled {
-            hazard = true;
-            let json = serde_json::to_string(&wrapping).expect("paths and numbers");
-            manifests[index].1.collisions = serde_json::from_str(&generator::query(config, "--wrap", &json)?)
+    if spelled.contains(&true) {
+        let json = serde_json::to_string(&wrapping).expect("paths and numbers");
+        for (i, config) in configs.iter().enumerate().filter(|(i, _)| spelled[*i]) {
+            manifests[i].1.collisions = serde_json::from_str(&generator::query(config, "--wrap", &json)?)
                 .map_err(|e| format!("unexpected --wrap output: {e}"))?;
         }
-    }
-    if hazard {
         for (_, src, found, verdicts, projects) in &mut files {
             let wrapped_error = |v: &str| {
                 error(&manifests, projects, v).map(|e| {
@@ -1186,8 +1196,11 @@ fn check_all(project: &Project) -> Result<bool, String> {
                 String::new()
             } else {
                 let mut all = found.projects.clone();
-                all.extend(found.apps.iter().map(|(_, config)| config.clone()).filter(|c| !found.projects.contains(c)));
-                all.dedup();
+                for (_, config) in &found.apps {
+                    if !all.contains(config) {
+                        all.push(config.clone());
+                    }
+                }
                 let dirs: Vec<String> = all
                     .iter()
                     .map(|c| rel(&found.dir, c.parent().expect("a file has a parent")).replace('\\', "/"))
@@ -1227,8 +1240,7 @@ struct Elsewhere {
 /// compiles without being one of the crate's projects: the app's CSS may lack
 /// a class that the crate was allowed to use. An app is a package with a
 /// binary or `cdylib` target. A crate project whose directory is above the
-/// app's project is what every app under it shares, so that is fine. A crate
-/// of several projects is reported for the first of them only. `metadata` is
+/// app's project is what every app under it shares, so that is fine. `metadata` is
 /// `cargo metadata --no-deps`: the workspace's packages with their declared
 /// dependencies (every normal one counts, optional or not).
 fn compiled_elsewhere(metadata: &serde_json::Value, config: &Path) -> Vec<Elsewhere> {
@@ -1280,7 +1292,7 @@ fn compiled_elsewhere(metadata: &serde_json::Value, config: &Path) -> Vec<Elsewh
                 }
             }
         }
-        for krate in reached.into_iter().filter(|k| k.uses_tw && k.projects.first().is_some_and(|p| p == config)) {
+        for krate in reached.into_iter().filter(|k| k.uses_tw && k.projects.iter().any(|p| p == config)) {
             // The app's CSS has the classes of a project that is the app's, or above it.
             let covers = |app_config: &PathBuf| {
                 let app_dir = app_config.parent().expect("a file has a parent");
@@ -1456,10 +1468,18 @@ mod tests {
                 },
             ]
         );
-        // What the root project checks is shared by the apps under it, and a
-        // crate of several projects is reported for its first only.
+        // A crate of several projects is reported for each of them.
+        assert_eq!(
+            found("apps/admin/tailwind-typed.json"),
+            [super::Elsewhere {
+                krate: "login".into(),
+                dir: root.join("pages/login"),
+                projects: vec![config("apps/shop"), config("apps/admin")],
+                apps: vec![("docs".into(), config(""))],
+            }]
+        );
+        // What the root project checks is shared by the apps under it.
         assert_eq!(found("tailwind-typed.json"), []);
-        assert_eq!(found("apps/admin/tailwind-typed.json"), []);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
