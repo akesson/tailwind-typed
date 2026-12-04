@@ -201,6 +201,29 @@ without one are the same. A minified build is not: `display:flex` is not `displa
 stylesheet that Tailwind's input imports as well, or one with an unclosed block or string, is
 hashed by its bytes.
 
+Cargo can't tell such edits apart: it rebuilds every crate that uses `tw!` when a legacy stylesheet
+changes at all, and only then does the macro find the manifest fresh. If a build script writes the
+stylesheet, let it say when an edit matters, right after writing it:
+
+```rust
+// build.rs of the crate that writes the legacy stylesheet, with
+// `tailwind-typed-core` among its [build-dependencies]
+std::fs::write("gen/index.css", css)?;
+tailwind_typed_core::project::write_legacy_digests("../tailwind-typed.json", &["gen/index.css"])?;
+```
+
+This keeps a `tw-manifest.json.legacy` next to the manifest: the hash above for each stylesheet the
+call names, as it is now, rewritten only when one changes. For those stylesheets, cargo rebuilds the
+`tw!` crates when that file changes instead of when the stylesheet does: the `card__title` edit above
+rebuilds none of them, the `.flex` edit all of them (with the stale error). A legacy stylesheet that
+no call names (one edited by hand) is followed by its bytes as before. The file is a build output,
+so keep it out of git. Once it names a stylesheet it has to be kept: an edit to that stylesheet that
+`write_legacy_digests` isn't called after is not seen until something else rebuilds the crate.
+Delete the file to go back.
+
+Either way, a crate that doesn't depend on the one with the build script may be compiled before
+the script has run, and then meets the new stylesheet at the next build.
+
 `tests/exact.rs` compares the macro's answers against real Tailwind for 21,408 utilities (the class
 strings of a real app, anonymized, plus every root × value shape, including roots new in 4.3) and
 2,381 variant forms, for Tailwind 4.1.5, 4.1.18, 4.2.4 and 4.3.5. Current result: no

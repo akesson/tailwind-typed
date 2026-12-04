@@ -93,3 +93,70 @@ fn the_previous_manifest_format_is_read() {
         assert!(error.is_err_and(|e| e.contains(&format!("format version {other}"))));
     }
 }
+
+/// The file a build keeps of what the manifest takes from the legacy
+/// stylesheets it writes is rewritten when an edit to one of them matters to
+/// the manifest, and only then; it speaks for those stylesheets only.
+#[test]
+fn the_digests_file_changes_only_with_what_the_manifest_takes() {
+    use tailwind_typed_core::{legacy_digests, legacy_digests_path, project::write_legacy_digests};
+    let dir = std::env::temp_dir().join(format!("tw-legacy-{}-digests", std::process::id()));
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    for file in ["tailwind-typed.json", "legacy.css"] {
+        std::fs::copy(format!("{FIXTURE}/{file}"), dir.join(file)).unwrap();
+    }
+    // The fixture's manifest with a second legacy stylesheet, which nobody writes digests for.
+    let fixture = std::fs::read_to_string(format!("{FIXTURE}/tw-manifest.json")).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&fixture).unwrap();
+    json["legacy"]["vendor.css"] = "6246b5d6".into();
+    std::fs::write(dir.join("tw-manifest.json"), json.to_string()).unwrap();
+    std::fs::write(dir.join("vendor.css"), ".vendor { color: red }\n").unwrap();
+    // A crate elsewhere that belongs to the project.
+    std::fs::write(dir.join("app/tailwind-typed.json"), r#"{ "project": ".." }"#).unwrap();
+    let path = legacy_digests_path(&dir.join("tw-manifest.json"));
+    assert_eq!(path, dir.join("tw-manifest.json.legacy"));
+    let css = std::fs::read_to_string(dir.join("legacy.css")).unwrap();
+    let ours = [dir.join("legacy.css")];
+    let edit = |css: &str| {
+        std::fs::write(dir.join("legacy.css"), css).unwrap();
+        // By the link, by the config and by its directory.
+        write_legacy_digests(dir.join("app"), &ours).unwrap();
+        write_legacy_digests(dir.join("tailwind-typed.json"), &ours).unwrap();
+        write_legacy_digests(&dir, &[dir.join("app/../legacy.css")]).unwrap();
+        (std::fs::read_to_string(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap())
+    };
+
+    let (first, written) = edit(&css);
+    let m = manifest();
+    assert_eq!(first, format!("{} legacy.css\n", m.legacy["legacy.css"]), "as the manifest was generated from");
+    assert_eq!(legacy_digests(&first).collect::<Vec<_>>(), [("legacy.css", m.legacy["legacy.css"].as_str())]);
+
+    // Cargo goes by the file's time: an edit that doesn't matter must not touch it.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(edit(&format!("{css}.card__title {{ padding: 4px }}\n")), (first.clone(), written));
+
+    let (changed, _) = edit(&format!("{css}.flex {{ display: inline-flex }}\n"));
+    assert_ne!(changed, first);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 6, "nothing else is left behind");
+
+    // Another writer's stylesheet: what the file says of ours stays.
+    write_legacy_digests(&dir, &[dir.join("vendor.css")]).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{changed}6246b5d6 vendor.css\n"));
+
+    // A stylesheet that isn't built yet, and one that isn't a stylesheet.
+    std::fs::remove_file(dir.join("legacy.css")).unwrap();
+    write_legacy_digests(&dir, &ours).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "- legacy.css\n6246b5d6 vendor.css\n");
+    assert_eq!(edit(".flex { display: inline-flex").0, "? legacy.css\n6246b5d6 vendor.css\n");
+
+    // A path that is no legacy stylesheet of the project is a mistake.
+    let error = write_legacy_digests(&dir, &[dir.join("other.css")]).unwrap_err();
+    assert!(error.contains("other.css is not a legacy stylesheet of"), "{error}");
+
+    // No manifest, no file.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(dir.join("tw-manifest.json")).unwrap();
+    write_legacy_digests(&dir, &ours).unwrap();
+    assert!(!path.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

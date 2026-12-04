@@ -11,7 +11,10 @@ use std::time::SystemTime;
 use syn::punctuated::Punctuated;
 use syn::{Expr, LitStr, Token};
 use tailwind_typed_core::format::parse_format;
-use tailwind_typed_core::{check_classes_in, conflict_reason, Checked, ClassKey, Diagnostic, Manifest, MANIFEST_FILE};
+use tailwind_typed_core::{
+    check_classes_in, conflict_reason, legacy_digests, legacy_digests_path, Checked, ClassKey, Diagnostic, Manifest,
+    MANIFEST_FILE,
+};
 
 const MANIFEST_ENV: &str = "TAILWIND_TYPED_MANIFEST";
 
@@ -730,8 +733,20 @@ fn track_manifest(m: &Loaded) -> proc_macro2::TokenStream {
     for p in &m.projects {
         let dir = p.path.parent().map(PathBuf::from).unwrap_or_default();
         paths.push(p.path.clone());
+        // A legacy stylesheet changes at every edit to it. Where the build
+        // keeps the file of what the manifest takes from it
+        // (`project::write_legacy_digests`), that file stands for the
+        // stylesheets it names: it changes only when an edit to one matters.
+        let digests = legacy_digests_path(&p.path);
+        let file = std::fs::read_to_string(&digests).unwrap_or_default();
+        let named: HashSet<&str> = legacy_digests(&file).map(|(rel, _)| rel).collect();
+        let stood_for = |rel: &str| named.contains(rel) && p.manifest.legacy.contains_key(rel);
+        let inputs = p.manifest.input_paths().filter(|rel| !stood_for(rel));
         // Inputs that don't exist (a legacy stylesheet not built yet) can't be included.
-        paths.extend(p.manifest.input_paths().map(|rel| dir.join(rel)).filter(|p| p.is_file()));
+        paths.extend(inputs.map(|rel| dir.join(rel)).filter(|p| p.is_file()));
+        if p.manifest.legacy.keys().any(|rel| stood_for(rel)) {
+            paths.push(digests);
+        }
     }
     paths.sort();
     paths.dedup();
