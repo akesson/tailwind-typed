@@ -5,7 +5,7 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::{format_ident, quote, quote_spanned, ToTokens};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use syn::punctuated::Punctuated;
@@ -882,11 +882,13 @@ fn find_manifest() -> Result<(PathBuf, Option<PathBuf>), String> {
     match tailwind_typed_core::project::project_of(&crate_dir)? {
         Some(p) if p.manifest.is_file() => Ok((p.manifest, p.link)),
         Some(p) => {
+            // Seen from the crate: absolute paths make the message hard to read.
+            let rel = |p: &Path| tailwind_typed_core::project::relative(&crate_dir, p).display().to_string();
             let config = p.config.expect("a manifest found without a config exists");
-            let linked = p.link.map(|l| format!(" ({} links this crate to it)", l.display())).unwrap_or_default();
+            let linked = p.link.map(|l| format!(" (linked by {})", rel(&l))).unwrap_or_default();
             Err(format!(
-                "the project of {}{linked} has no manifest yet; run `cargo tw manifest` in its directory",
-                config.display()
+                "this crate's project, {}{linked}, has no manifest yet; run `cargo tw manifest` in its directory",
+                rel(&config)
             ))
         }
         None => Err(format!(

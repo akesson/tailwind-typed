@@ -12,6 +12,9 @@
 //   node tw-manifest.mjs [config.json] --order    read a JSON array of class
 //        lists on stdin, print each sorted in Tailwind's canonical order
 //        (classes Tailwind doesn't know first, as prettier-plugin-tailwindcss does)
+//   node tw-manifest.mjs [config.json] --wrap     read {file: [[start, end], …]}
+//       (byte ranges of class strings) on stdin, print the collisions as they
+//       would be with those strings wrapped in tw!
 //   node tw-manifest.mjs [config.json] --legacy-classes  print the classes the
 //        legacy CSS selectors put on elements, as a JSON array
 import * as tailwind from 'tailwindcss'
@@ -250,6 +253,50 @@ if (flags.has('--legacy-classes')) {
 
 const compiled = await compile(inputCss, loadOptions) // for its @source list
 
+function realPath(f) { try { return fs.realpathSync(f) } catch { return path.resolve(f) } }
+
+// What the build's Tailwind scans for class names: its `@source` list, and the `source(…)` of the import.
+const sources = [...compiled.sources]
+if (compiled.root && compiled.root !== 'none') sources.push({ ...compiled.root, negated: false })
+
+// Tailwind reads every file under its sources, this tool's too when they are
+// there: the built CSS then has every class the manifest lists (all of
+// Tailwind, megabytes) and each class a config names, and the scan below would
+// read its own previous answer. So that is an error, with the fix.
+{
+  // Without `source(…)` Tailwind also scans the directory it is run in, which
+  // isn't known here: taken to be the config's or the input's.
+  const auto = compiled.root === null
+    ? [...new Set([configDir, path.dirname(inputPath)])].map((base) => ({ base, pattern: '**/*', negated: false }))
+    : []
+  // A manifest that isn't written yet is scanned once it is.
+  const placeholder = !flags.has('--check') && !fs.existsSync(outPath)
+  if (placeholder) fs.writeFileSync(outPath, '')
+  let files
+  try { files = new Scanner({ sources: [...sources, ...auto] }).files } finally { if (placeholder) fs.rmSync(outPath) }
+  // By name (another project's too), and this project's own under whatever name they have.
+  const names = new Set(['tw-manifest.json', 'tailwind-typed.json'])
+  const own = new Map([outPath, configPath].map((f) => [path.basename(f), realPath(f)]))
+  const found = files.filter((f) => names.has(path.basename(f)) || own.get(path.basename(f)) === realPath(f)).sort()
+  if (found.length) {
+    // One `@source not` per file name: the file, or all of that name under the directory they share.
+    const inputDir = realPath(path.dirname(inputPath))
+    const byName = new Map()
+    for (const f of found.map(realPath)) byName.set(path.basename(f), [...(byName.get(path.basename(f)) ?? []), path.dirname(f)])
+    const lines = [...byName].map(([name, dirs]) => {
+      let shared = dirs[0]
+      while (!dirs.every((d) => d === shared || d.startsWith(shared + path.sep))) shared = path.dirname(shared)
+      const rel = path.relative(inputDir, shared).split(path.sep).join('/')
+      const dir = rel === '' ? '.' : rel.startsWith('.') ? rel : `./${rel}`
+      return `  @source not "${dir}/${dirs.length > 1 ? '**/' : ''}${name}";`
+    })
+    const here = (f) => path.relative(process.cwd(), f) || f
+    fail(`Tailwind reads these files for class names, so the CSS it builds has every class they name ` +
+      `(for a manifest: every Tailwind class, some megabytes):\n${found.map((f) => `  ${here(f)}`).join('\n')}\n` +
+      `Exclude them: add to ${here(inputPath)}\n${lines.join('\n')}\nand run \`cargo tw manifest\` again`)
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 1. Every class Tailwind suggests (theme-backed values, static utilities).
 
@@ -470,6 +517,13 @@ function allowed(cls) {
   return kind
 }
 
+// `--wrap`: byte ranges of plain class strings that `cargo tw migrate` is about
+// to wrap in tw!, per file. They are read as wrapped already.
+const wrapping = new Map()
+if (flags.has('--wrap')) {
+  for (const [file, ranges] of Object.entries(JSON.parse(fs.readFileSync(0, 'utf8')))) wrapping.set(realPath(file), ranges)
+}
+
 // Which classes Tailwind's own scanner (same @source config, same ignore
 // rules) finds in the sources, ignoring the inside of tw! literals: those are
 // the uses being checked, not pre-existing emitters.
@@ -477,15 +531,17 @@ let scanned = null
 function emittedBy(cls) {
   if (scanned === null) {
     scanned = new Map()
-    const sources = [...compiled.sources]
-    if (compiled.root && compiled.root !== 'none') sources.push({ ...compiled.root, negated: false })
     const scanner = new Scanner({ sources })
     scanner.scan()
     // The same literals cargo-tw's literals.rs finds by lexing (for `cargo tw dead`).
     const TW_LITERAL = /\b(tw(?:_fmt)?!\s*[([{]\s*|#\[tw\(\s*)(r(#*)"[\s\S]*?"\3|"(?:[^"\\]|\\.)*")/g
     for (const file of scanner.files) {
       let content
-      try { content = fs.readFileSync(file, 'utf8') } catch { continue }
+      try {
+        const bytes = fs.readFileSync(file)
+        for (const [start, end] of wrapping.get(realPath(file)) ?? []) bytes.fill(0x20, start, end)
+        content = bytes.toString('utf8')
+      } catch { continue }
       if (/\btw(_fmt)?!|#\[tw\(/.test(content)) {
         content = content.replace(TW_LITERAL, (all, head, lit) => head + lit.replace(/[^\n]/g, ' '))
       }
@@ -588,9 +644,14 @@ const manifest = {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
 }
 const out = stringify(manifest)
+if (flags.has('--wrap')) await emit(JSON.stringify(collisions) + '\n')
 if (flags.has('--check')) {
-  const current = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : ''
-  if (current !== out) fail(`${path.relative(process.cwd(), outPath)} is stale; regenerate it with \`cargo tw manifest\``)
+  const current = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : null
+  if (current !== out) {
+    const where = path.relative(process.cwd(), outPath)
+    if (current === null) fail(`${where} does not exist; generate it with \`cargo tw manifest\``)
+    fail(`${where} is stale: ${changes(current, manifest)}; regenerate it with \`cargo tw manifest\``)
+  }
   console.log('tw-manifest is up to date')
 } else {
   fs.writeFileSync(outPath, out)
@@ -601,6 +662,24 @@ if (flags.has('--check')) {
     `${variants.length} variants, ${Object.keys(vars).length} vars, ${Object.keys(collisions).length} legacy collisions, ` +
     `${Object.keys(emission).length} existing emission hazards (list them with --report), ` +
     `${(out.length / 1024).toFixed(0)} KiB`)
+}
+
+// What a regenerated manifest `next` changes in the manifest text `current`:
+// its sections, with the entries that differ.
+function changes(current, next) {
+  let old
+  try { old = JSON.parse(current) } catch { return 'it is not JSON' }
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const isMap = (v) => v && typeof v === 'object' && !Array.isArray(v)
+  const sections = []
+  for (const key of new Set([...Object.keys(next), ...Object.keys(old)])) {
+    const [a, b] = [old[key], next[key]]
+    if (same(a, b)) continue
+    if (!isMap(a) || !isMap(b)) { sections.push(key); continue }
+    const names = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => !same(a[k], b[k]))
+    sections.push(`${key} (${names.slice(0, 5).join(', ')}${names.length > 5 ? `, +${names.length - 5} more` : ''})`)
+  }
+  return sections.length ? `${sections.join(', ')} changed` : 'it is formatted differently'
 }
 
 // One entry per line in every top-level map and list, so a regenerated manifest diffs and merges line by line.

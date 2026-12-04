@@ -45,6 +45,8 @@ jobs:
         env:
           TW_EXACT_MANIFEST: /tmp/tw-manifest.json
           TW_EXACT_JSON: /tmp/exact.json
+      - name: A build that would read the manifest or the config is refused
+        run: node crates/cargo-tw/generator/scan.test.mjs
       - name: Tailwind ${{ env.TAILWIND }} is a tested version
         run: |
           if grep -q "^warning: tailwind-typed is tested with" /tmp/generator.log; then

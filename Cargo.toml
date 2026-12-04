@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/akesson/tailwind-typed"
@@ -11,8 +11,8 @@ readme = "README.md"
 keywords = ["tailwind", "tailwindcss", "css", "dioxus", "macro"]
 
 [workspace.dependencies]
-tailwind-typed-core = { path = "crates/tailwind-typed-core", version = "0.1.1" }
-tailwind-typed-macros = { path = "crates/tailwind-typed-macros", version = "0.1.1" }
+tailwind-typed-core = { path = "crates/tailwind-typed-core", version = "0.1.2" }
+tailwind-typed-macros = { path = "crates/tailwind-typed-macros", version = "0.1.2" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 proc-macro2 = "1"
