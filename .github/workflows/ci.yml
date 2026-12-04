@@ -47,11 +47,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # cargo-tw's tests run the generator (crates/cargo-tw/tests/cli.rs).
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features
       # `tw_fmt!` expands to other code without debug assertions.
       - run: cargo test --release -p tailwind-typed --all-features
+
+  # Coverage, and from it the CRAP score of every function (.cargo-crap.toml):
+  # a function that is complex and not tested to match fails the job.
+  crap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: rustup toolchain install && rustup component add llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - run: cargo install cargo-crap --version 0.3.0 --locked
+      - run: cargo llvm-cov --workspace --all-features --lcov --output-path target/lcov.info
+      - run: cargo crap --workspace --lcov target/lcov.info
 
   msrv:
     runs-on: ubuntu-latest
@@ -84,7 +106,7 @@ jobs:
       - name: exact.json matches real Tailwind
         run: |
           F=crates/tailwind-typed-core/tests/fixture
-          cat $F/corpus.txt $F/variants.txt | node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.json --resolve > /tmp/exact.json
+          cat $F/corpus.txt $F/variants.txt $F/edge.txt | node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.json --resolve > /tmp/exact.json
           diff -q $F/exact.json /tmp/exact.json
       - name: A build that would read the manifest or the config is refused
         run: node crates/cargo-tw/generator/scan.test.mjs
@@ -118,7 +140,7 @@ jobs:
           sed 's/"tailwind_version": "[^"]*"/"tailwind_version": "${{ matrix.tailwind }}"/; 1s|{|{ "manifest": "/tmp/tw-manifest.json",|' \
             $F/tailwind-typed.json > $F/tailwind-typed.ci.json
           node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.ci.json
-          cat $F/corpus.txt $F/variants.txt | node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.ci.json --resolve > /tmp/exact.json
+          cat $F/corpus.txt $F/variants.txt $F/edge.txt | node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.ci.json --resolve > /tmp/exact.json
       - run: cargo test -p tailwind-typed-core --test exact
         env:
           TW_EXACT_MANIFEST: /tmp/tw-manifest.json

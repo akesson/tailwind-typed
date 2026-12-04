@@ -305,7 +305,9 @@ disagreements.
    - `allow_collisions`: legacy collisions you have checked and accept, either as a list of classes
      (both checks) or per check: `{"overflow-hidden": "emission"}` (`"usage"`, `"emission"`, `"all"`).
    - `bans`: a banned variant also matches inside compound variants (`hover` bans `group-hover`).
-4. Regenerate with `cargo tw manifest` after changing the config or the CSS (the macro tells you).
+4. Regenerate with `cargo tw manifest` after changing the config or the CSS (the macro tells you),
+   and after updating `tailwind-typed`: a manifest of an earlier release is still read, but it says
+   only what that release asked Tailwind.
    Commit `tw-manifest.json` (one entry per line, so it diffs and merges), so a build needs neither
    Node nor `cargo-tw`; or keep it out of git and run `cargo tw manifest` before every build.
    In CI, run `cargo tw check`: it fails if the manifest is stale (and says which entries
@@ -525,6 +527,29 @@ opt-level = 3
   or descendant selectors (`* { letter-spacing: normal }`) are out of reach.
 - A rare arbitrary value whose type signature matches no probe sample is accepted, with its
   properties unknown. It then never takes part in conflict detection.
+
+## Development
+
+`cargo test --workspace --all-features` runs everything; the tests of `cargo tw` run the generator, so
+they need Node and npm (the generator is installed once, into `target/`). What the tests are:
+
+- `tailwind-typed-core/tests/exact.rs` compares the checker with real Tailwind: every class of
+  `tests/fixture/{corpus,variants,edge}.txt` against Tailwind's own answer in `exact.json` (CI
+  regenerates it, and repeats the comparison for each tested Tailwind version). `edge.txt` is written
+  by hand: a class goes in when the checker agrees with every tested Tailwind about it.
+- `tailwind-typed/tests/ui` is what the macros accept and the errors they report (trybuild);
+  `tests/projects.rs` builds crates outside the repository, which find their manifest as a user's do.
+- `cargo-tw/tests/cli.rs` runs the binary on projects in a temporary directory.
+
+CI also fails on a function that is complex and not tested to match: its CRAP score
+(`complexity² × (1 − coverage)³ + complexity`) is over the threshold in `.cargo-crap.toml`. To see
+the scores, with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and
+[cargo-crap](https://crates.io/crates/cargo-crap) installed:
+
+```sh
+cargo llvm-cov --workspace --all-features --lcov --output-path target/lcov.info
+cargo crap --workspace --lcov target/lcov.info
+```
 
 ## License
 

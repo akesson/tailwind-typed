@@ -1,7 +1,7 @@
 //! Checks the classes in one `tw!` literal against the manifest.
 
 use crate::datatype::{decode_arbitrary, segments, signature};
-use crate::manifest::{Functional, Manifest, PropSet, VariantInfo};
+use crate::manifest::{Functional, Manifest, Modifier, PropSet, VariantInfo};
 
 /// A problem with part of the checked string. `start..end` are byte offsets
 /// into the string the caller passed to [`check`].
@@ -121,18 +121,7 @@ pub fn check_classes(m: &Manifest, input: &str) -> Checked {
     let mut diags = Vec::new();
     let mut keys: Vec<ClassKey> = Vec::new();
     let tokens = tokenize(input);
-
-    // Variables a literal defines itself (`[--progress:40%]`) count as defined.
-    let local_vars: Vec<&str> = tokens
-        .iter()
-        .filter_map(|(_, t)| {
-            let u = parse_candidate(t).utility;
-            let inner = u.strip_prefix('[')?.strip_suffix(']')?;
-            let (prop, _) = inner.split_once(':')?;
-            prop.starts_with("--").then_some(prop)
-        })
-        .collect();
-
+    let local_vars = local_vars(&tokens);
     let mut seen_tokens: Vec<&str> = Vec::new();
 
     for &(start, token) in &tokens {
@@ -152,80 +141,124 @@ pub fn check_classes(m: &Manifest, input: &str) -> Checked {
         }
 
         let c = parse_candidate(token);
-        let mut ok = true;
-
-        for &(off, v) in &c.variants {
-            if let Err(msg) = check_variant(m, v) {
-                d(off, off + v.len(), msg);
-                ok = false;
-            } else if let Some((name, why)) = banned_variant(m, v) {
-                d(off, off + v.len(), format!("variant `{name}:` is banned in this project: {why}"));
-                ok = false;
-            }
+        let Some(props) = class_props(m, token, &c, &local_vars, &mut d) else { continue };
+        let mut ctx: Vec<&str> = c.variants.iter().map(|(_, v)| *v).collect();
+        ctx.sort_unstable();
+        let key = fnv1a(format!("{}|{}|{}", ctx.join(":"), c.important, props.join(",")).as_bytes());
+        if let Some(other) = keys.iter().find(|k| k.key == key) {
+            d(0, whole, format!("`{token}` conflicts with `{}`: {}", other.class, conflict_reason(&props)));
         }
-
-        let (us, ue) = (c.utility_offset, c.utility_offset + c.utility.len());
-        if let Some((pat, why)) = banned_utility(m, c.utility) {
-            d(us, ue, format!("`{}` is banned in this project (`{pat}`): {why}", c.utility));
-            continue;
-        }
-
-        let props = match resolve(m, c.utility) {
-            Ok(p) => p,
-            // Classes Tailwind generates nothing for, on purpose: they set nothing.
-            Err(_) if c.variants.is_empty() && !c.important && marker(m, token).is_some() => {
-                // `group`, `peer/item`: markers that `group-*:`/`peer-*:` variants select on.
-                if marker(m, token).flatten().is_some_and(|n| n.is_empty() || n.contains('/')) {
-                    d(0, whole, format!("`{token}`: the name after `/` must be a plain word, like `group/item`"));
-                }
-                continue;
-            }
-            Err(_) if c.variants.is_empty() && !c.important && m.legacy_classes.contains(token) => continue,
-            Err(mut msg) => {
-                if msg.starts_with("unknown utility") {
-                    if let Some(s) = suggest(c.utility, m.classes.keys().map(String::as_str)) {
-                        msg.push_str(&format!("; did you mean `{s}`?"));
-                    }
-                }
-                d(us, ue, msg);
-                continue;
-            }
-        };
-
-        for (name, (vs, ve)) in var_refs(c.utility) {
-            if !var_defined(m, name, &local_vars) {
-                // A near name is most likely a typo; otherwise the variable
-                // may be one that CSS never sets.
-                let hint = match suggest(name, m.vars.keys().map(String::as_str)) {
-                    Some(s) => format!("; did you mean `{s}`?"),
-                    None => "; if it is set outside CSS (a style attribute), list it in \"extra_vars\" \
-                             in tailwind-typed.json"
-                        .to_string(),
-                };
-                d(us + vs, us + ve, format!("undefined CSS variable `{name}`{hint}"));
-                ok = false;
-            }
-        }
-        if let Some(msg) = var_type_mismatch(m, c.utility) {
-            d(us, ue, msg);
-            ok = false;
-        }
-        if let Some(msg) = hex_is_token(m, c.utility) {
-            d(us, ue, msg);
-            ok = false;
-        }
-
-        if let (true, Props::Known(props)) = (ok, props) {
-            let mut ctx: Vec<&str> = c.variants.iter().map(|(_, v)| *v).collect();
-            ctx.sort_unstable();
-            let key = fnv1a(format!("{}|{}|{}", ctx.join(":"), c.important, props.join(",")).as_bytes());
-            if let Some(other) = keys.iter().find(|k| k.key == key) {
-                d(0, whole, format!("`{token}` conflicts with `{}`: {}", other.class, conflict_reason(&props)));
-            }
-            keys.push(ClassKey { class: token.to_string(), key, props });
-        }
+        keys.push(ClassKey { class: token.to_string(), key, props });
     }
     Checked { diagnostics: diags, keys }
+}
+
+/// The variables a literal defines itself (`[--progress:40%]`): they count as defined.
+fn local_vars<'a>(tokens: &[(usize, &'a str)]) -> Vec<&'a str> {
+    tokens
+        .iter()
+        .filter_map(|(_, t)| {
+            let (u, _) = split_modifier(parse_candidate(t).utility);
+            let inner = u.strip_prefix('[')?.strip_suffix(']')?;
+            let (prop, _) = inner.split_once(':')?;
+            prop.starts_with("--").then_some(prop)
+        })
+        .collect()
+}
+
+/// What the class `token` (parsed: `c`) sets, if nothing is wrong with it and
+/// that is known: what a conflict is found by. What is wrong goes to `d`, as
+/// a byte range of the token and a message.
+fn class_props(
+    m: &Manifest,
+    token: &str,
+    c: &Candidate,
+    local_vars: &[&str],
+    d: &mut impl FnMut(usize, usize, String),
+) -> Option<Vec<String>> {
+    let variants_ok = check_variants(m, c, d);
+    let (us, ue) = (c.utility_offset, c.utility_offset + c.utility.len());
+    if let Some((pat, why)) = banned_utility(m, c.utility) {
+        d(us, ue, format!("`{}` is banned in this project (`{pat}`): {why}", c.utility));
+        return None;
+    }
+    let props = utility_props(m, token, c, d)?;
+    let values_ok = check_values(m, c, local_vars, d);
+    match props {
+        Props::Known(props) if variants_ok && values_ok => Some(props),
+        _ => None,
+    }
+}
+
+/// Whether every variant of the class is one Tailwind has and the project allows.
+fn check_variants(m: &Manifest, c: &Candidate, d: &mut impl FnMut(usize, usize, String)) -> bool {
+    let mut ok = true;
+    for &(off, v) in &c.variants {
+        if let Err(msg) = check_variant(m, v) {
+            d(off, off + v.len(), msg);
+            ok = false;
+        } else if let Some((name, why)) = banned_variant(m, v) {
+            d(off, off + v.len(), format!("variant `{name}:` is banned in this project: {why}"));
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// [`resolve`] of the class's utility. `None` for one Tailwind generates
+/// nothing for: a mistake (said to `d`), or a class that sets nothing on
+/// purpose (a marker, a legacy class).
+fn utility_props(m: &Manifest, token: &str, c: &Candidate, d: &mut impl FnMut(usize, usize, String)) -> Option<Props> {
+    let mut msg = match resolve(m, c.utility) {
+        Ok(props) => return Some(props),
+        Err(msg) => msg,
+    };
+    if c.variants.is_empty() && !c.important {
+        // `group`, `peer/item`: markers that `group-*:`/`peer-*:` variants select on.
+        if let Some(name) = marker(m, token) {
+            if name.is_some_and(|n| n.is_empty() || n.contains('/')) {
+                d(0, token.len(), format!("`{token}`: the name after `/` must be a plain word, like `group/item`"));
+            }
+            return None;
+        }
+        if m.legacy_classes.contains(token) {
+            return None;
+        }
+    }
+    if msg.starts_with("unknown utility") {
+        if let Some(s) = suggest(c.utility, m.classes.keys().map(String::as_str)) {
+            msg.push_str(&format!("; did you mean `{s}`?"));
+        }
+    }
+    d(c.utility_offset, c.utility_offset + c.utility.len(), msg);
+    None
+}
+
+/// Whether the values in the utility are ones to use: variables that are
+/// defined and of the type the utility takes, no color written out that the
+/// theme has a name for.
+fn check_values(m: &Manifest, c: &Candidate, local_vars: &[&str], d: &mut impl FnMut(usize, usize, String)) -> bool {
+    let (us, ue) = (c.utility_offset, c.utility_offset + c.utility.len());
+    let mut ok = true;
+    for (name, (vs, ve)) in var_refs(c.utility) {
+        if !var_defined(m, name, local_vars) {
+            // A near name is most likely a typo; otherwise the variable
+            // may be one that CSS never sets.
+            let hint = match suggest(name, m.vars.keys().map(String::as_str)) {
+                Some(s) => format!("; did you mean `{s}`?"),
+                None => "; if it is set outside CSS (a style attribute), list it in \"extra_vars\" \
+                         in tailwind-typed.json"
+                    .to_string(),
+            };
+            d(us + vs, us + ve, format!("undefined CSS variable `{name}`{hint}"));
+            ok = false;
+        }
+    }
+    for msg in [var_type_mismatch(m, c.utility), hex_is_token(m, c.utility)].into_iter().flatten() {
+        d(us, ue, msg);
+        ok = false;
+    }
+    ok
 }
 
 /// FNV-1a, 64 bit: stable across compiler runs and platforms (unlike `DefaultHasher`).
@@ -266,66 +299,104 @@ pub fn resolve(m: &Manifest, utility: &str) -> Result<Props, String> {
     if let Some((set, _)) = m.class(utility) {
         return Ok(known(m, set));
     }
-    if let Some(inner) = utility.strip_prefix('[').and_then(|u| u.strip_suffix(']')) {
-        return arbitrary_property(inner);
-    }
 
     let (base, modifier) = split_modifier(utility);
+    // `[color:red]`, `[color:red]/50`
+    if let Some(inner) = base.strip_prefix('[').and_then(|b| b.strip_suffix(']')) {
+        let props = arbitrary_property(inner)?;
+        return match (modifier, &m.property_modifier) {
+            (None, _) => Ok(props),
+            (Some(modifier), Some(md)) if modifier_ok(md, modifier) => Ok(props),
+            (Some(modifier), _) => Err(format!("`{base}` does not accept the modifier `/{modifier}`")),
+        };
+    }
     let negative = base.starts_with('-');
     let name = base.strip_prefix('-').unwrap_or(base);
-    let sign = if negative { "-" } else { "" };
 
-    // `bg-red-500/50`, `text-sm/6`: a known class plus a modifier.
-    let mut first_err = None;
-    if let Some(modifier) = modifier {
-        if let Some((set, takes_modifier)) = m.class(base) {
-            // `w-7/9` also lands here (`w-7` exists); if the modifier is
-            // rejected, the fraction reading below may still accept it.
-            match longest_root(m, name).filter(|_| takes_modifier) {
-                Some(root) => match with_modifier(m, root, known(m, set), modifier, base) {
-                    Ok(p) => return Ok(p),
-                    Err(e) => first_err = e,
-                },
-                None => first_err = Some(format!("`{base}` does not take a modifier (`/{modifier}`)")),
-            }
-        }
-    }
-
-    // `rounded`, `shadow`: a functional root on its own
-    if let Some(alone) = m.functional.get(name).filter(|_| !negative).and_then(|f| f.alone) {
-        return match modifier {
-            Some(md) => with_modifier(m, name, known(m, alone), md, base).map_err(Option::unwrap_or_default),
-            None => Ok(known(m, alone)),
-        };
+    // `bg-red-500/50`, `text-sm/6`: a known class plus a modifier. `w-7/9`
+    // also lands here (`w-7` exists); if the modifier is rejected, the
+    // fraction reading below may still accept it.
+    let class_err = match modifier.and_then(|md| class_with_modifier(m, base, name, md)) {
+        Some(Ok(props)) => return Ok(props),
+        Some(Err(e)) => e,
+        None => None,
+    };
+    if let Some(result) = root_alone(m, base, modifier) {
+        return result;
     }
 
     // Try roots longest first: `border-t-2` is `border-t` + `2`, not `border` + `t-2`.
     let mut root_err = None;
     for (root, value) in root_splits(m, name) {
-        let f = &m.functional[root];
-        let shapes = if negative { &f.neg } else { &f.bare };
-        let fraction = modifier.filter(|md| is_digits(value) && is_digits(md));
-        let result = match (fraction, shapes.get("fraction")) {
-            // `w-7/9`, `-top-1/2`: a fraction if the root takes one, otherwise a modifier
-            (Some(_), Some(&set)) => Ok(known(m, set)),
-            _ => resolve_value(m, root, f, value, negative).and_then(|p| match modifier {
-                Some(_) if !value_takes_modifier(m, f, value) => {
-                    Err(Some(format!("`{sign}{root}-{value}` does not take a modifier")))
-                }
-                Some(md) => with_modifier(m, root, p, md, &format!("{sign}{root}-{value}")),
-                None => Ok(p),
-            }),
-        };
-        match result {
+        match root_value(m, root, value, negative, modifier) {
             Ok(p) => return Ok(p),
             Err(Some(e)) if root_err.is_none() => root_err = Some(e),
             Err(_) => {}
         }
     }
-    if let Some(e) = root_err.or(first_err) {
-        return Err(e);
+    Err(root_err
+        .or(class_err)
+        .unwrap_or_else(|| format!("unknown utility `{utility}`: Tailwind {} generates nothing for it", m.tailwind)))
+}
+
+/// `base/modifier` where `base` is a class of the manifest (`name`: it without
+/// its `-`); `None` where it is not.
+fn class_with_modifier(m: &Manifest, base: &str, name: &str, modifier: &str) -> Option<Result<Props, Option<String>>> {
+    let (set, takes_modifier) = m.class(base)?;
+    Some(match longest_root(m, name).filter(|_| takes_modifier) {
+        Some(root) => with_modifier(m, root, known(m, set), modifier, base),
+        None => Err(Some(format!("`{base}` does not take a modifier (`/{modifier}`)"))),
+    })
+}
+
+/// `rounded`, `shadow/50`: a functional root on its own (`base`), where it is
+/// one. `-bg-conic` is a root of its own, under its name with the `-`.
+fn root_alone(m: &Manifest, base: &str, modifier: Option<&str>) -> Option<Result<Props, String>> {
+    let f = m.functional.get(base)?;
+    let alone = f.alone?;
+    // A manifest of an earlier format doesn't say whether it takes one.
+    let takes_modifier = f.modifier.is_some() || f.mod_ok.iter().any(|s| s == "alone");
+    Some(match modifier {
+        Some(md) if takes_modifier => {
+            with_modifier(m, base, known(m, alone), md, base).map_err(Option::unwrap_or_default)
+        }
+        Some(md) => Err(format!("`{base}` does not take a modifier (`/{md}`)")),
+        None => Ok(known(m, alone)),
+    })
+}
+
+/// `root-value` or `root-value/modifier`, as [`resolve_value`] says of the value.
+fn root_value(
+    m: &Manifest,
+    root: &str,
+    value: &str,
+    negative: bool,
+    modifier: Option<&str>,
+) -> Result<Props, Option<String>> {
+    let f = &m.functional[root];
+    let shapes = if negative { &f.neg } else { &f.bare };
+    // `w-7/9`, `-top-1/2`: a fraction if the root takes one, otherwise a
+    // modifier. `aspect-1.5/2`: one of multiples of 0.25.
+    let number = |s: &str| matches!(bare_shape(s), Some("zero" | "int" | "quarter"));
+    let fraction = modifier.and_then(|md| {
+        if is_int(value) && is_int(md) {
+            shapes.get("fraction")
+        } else if number(value) && number(md) {
+            shapes.get("ratio")
+        } else {
+            None
+        }
+    });
+    if let Some(&set) = fraction {
+        return Ok(known(m, set));
     }
-    Err(format!("unknown utility `{utility}`: Tailwind {} generates nothing for it", m.tailwind))
+    let props = resolve_value(m, root, f, value, negative)?;
+    let Some(md) = modifier else { return Ok(props) };
+    let sign = if negative { "-" } else { "" };
+    if !value_takes_modifier(m, f, value) {
+        return Err(Some(format!("`{sign}{root}-{value}` does not take a modifier")));
+    }
+    with_modifier(m, root, props, md, &format!("{sign}{root}-{value}"))
 }
 
 fn known(m: &Manifest, set: PropSet) -> Props {
@@ -336,10 +407,10 @@ fn arbitrary_property(inner: &str) -> Result<Props, String> {
     let (prop, value) = inner
         .split_once(':')
         .ok_or_else(|| format!("arbitrary property `[{inner}]` needs the form `[property:value]`"))?;
-    let valid_name = !prop.is_empty()
-        && prop.trim_start_matches('-').chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        && prop.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if !valid_name || value.is_empty() {
+    // Tailwind: a lowercase letter or `-` first (`[Color:red]` is nothing).
+    let valid_name = prop.starts_with(|c: char| c == '-' || c.is_ascii_lowercase())
+        && prop.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii());
+    if !valid_name || value.is_empty() || !well_formed(value, false) {
         return Err(format!("invalid arbitrary property `[{inner}]`"));
     }
     Ok(Props::Known(vec![prop.to_string()]))
@@ -380,59 +451,13 @@ fn resolve_value(
     value: &str,
     negative: bool,
 ) -> Result<Props, Option<String>> {
-    let neg = if negative { "-" } else { "" };
     if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
-        let decoded = decode_arbitrary(inner);
-        if negative {
-            if f.neg_arb.is_empty() {
-                return Err(None);
-            }
-            return match sample_result(m, &f.neg_arb, &decoded) {
-                Some(Some(set)) => Ok(known(m, set)),
-                Some(None) => {
-                    Err(Some(format!("`-{root}-[{inner}]`: Tailwind {} generates nothing for this value", m.tailwind)))
-                }
-                None => Ok(Props::Unknown),
-            };
-        }
-        if let Some(hint) = type_hint(&decoded) {
-            if let Some(&s) = f.arb_typed.get(hint) {
-                return Ok(known(m, s));
-            }
-            if m.data_types.iter().any(|t| t == hint) {
-                return Err(Some(format!("`{root}-` does not accept a `{hint}` value")));
-            }
-        }
-        if f.arb.is_empty() {
-            return Err(None);
-        }
-        return match sample_result(m, &f.arb, &decoded) {
-            Some(Some(set)) => Ok(known(m, set)),
-            Some(None) => Err(Some(format!(
-                "`{neg}{root}-[{inner}]`: Tailwind {} generates nothing for this `{root}-` value",
-                m.tailwind
-            ))),
-            None => Ok(Props::Unknown),
-        };
+        return arbitrary_value(m, root, f, inner, negative);
     }
     if let Some(inner) = value.strip_prefix('(').and_then(|v| v.strip_suffix(')')) {
-        if negative {
-            return f.neg.get("var").map(|&s| known(m, s)).ok_or(None);
-        }
-        if !inner.starts_with("--") {
-            if let Some((hint, var)) = inner.split_once(':') {
-                if var.starts_with("--") {
-                    return match f.var_typed.get(hint) {
-                        Some(&s) => Ok(known(m, s)),
-                        None if f.var.is_some() => Err(Some(format!("`{root}-` does not accept a `{hint}` variable"))),
-                        None => Err(None),
-                    };
-                }
-            }
-            return Err(Some(format!("`({inner})` must be a CSS variable, like `{root}-(--my-var)`")));
-        }
-        return f.var.map(|s| known(m, s)).ok_or(None);
+        return variable_value(m, root, f, inner, negative);
     }
+    let neg = if negative { "-" } else { "" };
     let shapes = if negative { &f.neg } else { &f.bare };
     let shape = bare_shape(value).ok_or(None)?;
     shapes.get(shape).map(|&s| known(m, s)).ok_or_else(|| {
@@ -442,6 +467,85 @@ fn resolve_value(
             Some(format!("`{neg}{root}-` does not accept the bare value `{value}`"))
         }
     })
+}
+
+/// [`resolve_value`] of `root-[inner]`.
+fn arbitrary_value(
+    m: &Manifest,
+    root: &str,
+    f: &Functional,
+    inner: &str,
+    negative: bool,
+) -> Result<Props, Option<String>> {
+    let neg = if negative { "-" } else { "" };
+    let decoded = decode_arbitrary(inner);
+    // `w-[]`, `w-[_]`, `w-[length:]`: Tailwind drops an arbitrary value with nothing in it.
+    if type_hint(&decoded).map_or(&decoded[..], |hint| &decoded[hint.len() + 1..]).trim().is_empty() {
+        return Err(Some(format!("`{neg}{root}-[{inner}]`: an arbitrary value can't be empty")));
+    }
+    if !well_formed(inner, false) {
+        return Err(Some(format!(
+            "`{neg}{root}-[{inner}]`: an arbitrary value can't have a `;`, a `}}` or a bracket that isn't paired"
+        )));
+    }
+    // `w-[:10px]`: nothing since Tailwind 4.1.18, and never meant.
+    if decoded.starts_with(':') {
+        return Err(Some(format!("`{neg}{root}-[{inner}]`: there is no type before the `:`")));
+    }
+    if !negative {
+        if let Some(hint) = type_hint(&decoded) {
+            if let Some(s) = hinted(m, &f.arb_typed, hint) {
+                return Ok(known(m, s));
+            }
+            if m.data_types.iter().any(|t| t == hint) {
+                return Err(Some(format!("`{root}-` does not accept a `{hint}` value")));
+            }
+        }
+    }
+    // As the sample of its kind.
+    let (samples, what) = if negative { (&f.neg_arb, String::new()) } else { (&f.arb, format!(" `{root}-`")) };
+    if samples.is_empty() {
+        return Err(None);
+    }
+    match sample_result(m, samples, &decoded) {
+        Some(Some(set)) => Ok(known(m, set)),
+        Some(None) => Err(Some(format!(
+            "`{neg}{root}-[{inner}]`: Tailwind {} generates nothing for this{what} value",
+            m.tailwind
+        ))),
+        None => Ok(Props::Unknown),
+    }
+}
+
+/// [`resolve_value`] of `root-(inner)`.
+fn variable_value(
+    m: &Manifest,
+    root: &str,
+    f: &Functional,
+    inner: &str,
+    negative: bool,
+) -> Result<Props, Option<String>> {
+    let neg = if negative { "-" } else { "" };
+    let var = if negative { f.neg.get("var").copied() } else { f.var };
+    // `-flex-(…)`: no utility, whatever is in the parentheses.
+    if negative && var.is_none() {
+        return Err(None);
+    }
+    if inner.starts_with("--") {
+        return var.map(|s| known(m, s)).ok_or(None);
+    }
+    // `bg-(color:--x)`
+    match inner.split_once(':').filter(|(_, var)| var.starts_with("--")) {
+        Some(("", _)) => Err(Some(format!("`{neg}{root}-({inner})`: there is no type before the `:`"))),
+        // `-mt-(length:--x)`: a negative one is the same whatever the type.
+        Some(_) if negative => var.map(|s| known(m, s)).ok_or(None),
+        Some((hint, _)) => match hinted(m, &f.var_typed, hint) {
+            Some(s) => Ok(known(m, s)),
+            None if f.var.is_some() => Err(Some(format!("`{root}-` does not accept a `{hint}` variable"))),
+            None => Err(None),
+        },
+        None => Err(Some(format!("`({inner})` must be a CSS variable, like `{neg}{root}-(--my-var)`"))),
+    }
 }
 
 /// The probe sample with the same type signature as `decoded_value`.
@@ -454,6 +558,15 @@ fn sample_index(m: &Manifest, decoded_value: &str) -> Option<usize> {
 /// `Some(None)` rejected, `None` no matching sample.
 fn sample_result(m: &Manifest, results: &[Option<PropSet>], decoded_value: &str) -> Option<Option<PropSet>> {
     sample_index(m, decoded_value).map(|i| results.get(i).copied().flatten())
+}
+
+/// What a value with the type hint `hint` sets, given what the root's values
+/// set by hint (`arb_typed`, `var_typed`). A hint that is no data type
+/// (`font-[foo:3px]`) is `*` there: Tailwind takes the value as the root does
+/// one that it can't tell the type of.
+fn hinted(m: &Manifest, typed: &std::collections::HashMap<String, PropSet>, hint: &str) -> Option<PropSet> {
+    let known_type = m.data_types.iter().any(|t| t == hint);
+    typed.get(if known_type { hint } else { "*" }).copied()
 }
 
 /// `length` in `[length:var(--x)]`.
@@ -469,6 +582,10 @@ fn bare_shape(value: &str) -> Option<&'static str> {
     if is_digits(value) {
         return (!value.starts_with('0')).then_some("int");
     }
+    // `from-13%`
+    if let Some(n) = value.strip_suffix('%') {
+        return is_int(n).then_some("percent");
+    }
     let (int, frac) = value.split_once('.')?;
     if !is_digits(frac) || !(int.is_empty() || is_digits(int)) || frac.ends_with('0') {
         return None;
@@ -481,8 +598,63 @@ fn bare_shape(value: &str) -> Option<&'static str> {
     Some(if (n * 4.0).fract() == 0.0 { "quarter" } else { "decimal" })
 }
 
+/// Whether an arbitrary value (what is between `[` and `]`) has nothing in
+/// it: empty, or only `_` (spaces). Tailwind generates nothing for such a
+/// value, a modifier or a variant, in any of its versions.
+fn blank(inner: &str) -> bool {
+    decode_arbitrary(inner).trim().is_empty()
+}
+
 fn is_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// An integer as Tailwind reads one: `0`, `13`, not `013`.
+fn is_int(s: &str) -> bool {
+    s == "0" || (is_digits(s) && !s.starts_with('0'))
+}
+
+/// Tailwind's check of what is between `[` and `]` (`isValidArbitrary`, as in
+/// 4.3): the parentheses and brackets pair up, and no `;` or `}` is outside
+/// them. `\` escapes the next character, and a string is passed over. In a
+/// `selector` (a variant) there is no `{` either, and a string ends.
+///
+/// Before 4.3 Tailwind lets a `(` that isn't closed through (`w-[calc(1px]`),
+/// into a declaration no browser reads. That is refused here whatever the
+/// version.
+fn well_formed(inner: &str, selector: bool) -> bool {
+    let bytes = inner.as_bytes();
+    let mut open: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            quote @ (b'\'' | b'"') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                if selector && i >= bytes.len() {
+                    return false;
+                }
+            }
+            b'(' => open.push(b')'),
+            b'[' => open.push(b']'),
+            b'{' if selector => return false,
+            close @ (b')' | b']' | b'}') => {
+                if open.is_empty() {
+                    return false;
+                }
+                if open.last() == Some(&close) {
+                    open.pop();
+                }
+            }
+            b';' if open.is_empty() => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    open.is_empty()
 }
 
 fn split_modifier(utility: &str) -> (&str, Option<&str>) {
@@ -497,54 +669,88 @@ fn split_modifier(utility: &str) -> (&str, Option<&str>) {
 /// Modifiers depend on the value: `border-[red]/50` is a color with opacity,
 /// `border-2/50` is nothing.
 fn value_takes_modifier(m: &Manifest, f: &Functional, value: &str) -> bool {
+    // A value with a type hint is like the first sample that sets the same.
+    let sample_like = |set: PropSet| f.arb.iter().position(|s| *s == Some(set));
+    let sample_takes = |index: Option<usize>| match index {
+        Some(i) => f.arb_mod.get(i).copied().unwrap_or(false),
+        None => true, // unverifiable: don't reject
+    };
     if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
-        return match sample_index(m, &decode_arbitrary(inner)) {
-            Some(i) => f.arb_mod.get(i).copied().unwrap_or(false),
-            None => true, // unverifiable: don't reject
-        };
+        let decoded = decode_arbitrary(inner);
+        return sample_takes(match type_hint(&decoded).and_then(|hint| hinted(m, &f.arb_typed, hint)) {
+            Some(set) => sample_like(set),
+            None => sample_index(m, &decoded),
+        });
     }
-    if value.starts_with('(') {
-        return f.mod_ok.iter().any(|s| s == "var");
+    if let Some(inner) = value.strip_prefix('(').and_then(|v| v.strip_suffix(')')) {
+        let var_takes = f.mod_ok.iter().any(|s| s == "var");
+        // `stroke-(length:--x)` is a width, `stroke-(--x)` a color.
+        return match inner.split_once(':').and_then(|(hint, _)| hinted(m, &f.var_typed, hint)) {
+            Some(set) if Some(set) != f.var => sample_takes(sample_like(set)),
+            _ => var_takes,
+        };
     }
     bare_shape(value).is_some_and(|shape| f.mod_ok.iter().any(|s| s == shape))
 }
 
-/// The utility's properties with `/modifier` applied, if the root accepts it.
+/// The utility's properties with `/modifier` applied, if what it is takes that
+/// modifier: the modifiers of `root` are those of what sets `props` under it.
 fn with_modifier(m: &Manifest, root: &str, props: Props, modifier: &str, base: &str) -> Result<Props, Option<String>> {
-    let Some(md) = m.functional.get(root).and_then(|f| f.modifier.as_ref()) else {
+    let f = m.functional.get(root);
+    let of = |md: &&Modifier| match &props {
+        Props::Known(p) => md.of.is_some_and(|set| m.props(set) == &p[..]),
+        // Unverifiable: any of them may be the one.
+        Props::Unknown => true,
+    };
+    // A manifest of an earlier format has one for the root.
+    let mut mds = f.into_iter().flat_map(|f| f.modifiers.iter().filter(of).chain(&f.modifier)).peekable();
+    if mds.peek().is_none() {
         return Err(Some(format!("`{base}` does not take a modifier (`/{modifier}`)")));
-    };
-    let ok = if modifier.starts_with('[') && modifier.ends_with(']') {
-        md.arb
-    } else if modifier.starts_with("(--") && modifier.ends_with(')') {
-        md.var
-    } else if is_digits(modifier) {
-        md.int
-    } else if bare_shape(modifier).is_some() {
-        md.decimal
-    } else {
-        md.named.iter().any(|n| n == modifier)
-    };
-    if !ok {
-        return Err(Some(format!("`{base}` does not accept the modifier `/{modifier}`")));
     }
-    Ok(match props {
-        Props::Known(mut p) => {
+    let Some(md) = mds.find(|md| modifier_ok(md, modifier)) else {
+        return Err(Some(format!("`{base}` does not accept the modifier `/{modifier}`")));
+    };
+    Ok(match (props, md.to) {
+        (Props::Known(_), Some(to)) => known(m, to),
+        (Props::Known(mut p), None) => {
             p.extend(md.adds.iter().cloned());
             p.sort();
             p.dedup();
             Props::Known(p)
         }
-        Props::Unknown => Props::Unknown,
+        (Props::Unknown, _) => Props::Unknown,
     })
+}
+
+/// Whether `modifier` (what follows the `/`) has a form that `md` takes.
+fn modifier_ok(md: &Modifier, modifier: &str) -> bool {
+    if let Some(inner) = modifier.strip_prefix('[').and_then(|md| md.strip_suffix(']')) {
+        return md.arb && !blank(inner) && well_formed(inner, false);
+    }
+    if modifier.starts_with("(--") && modifier.ends_with(')') {
+        return md.var;
+    }
+    // A color space, a container's name: Tailwind takes the word as it is.
+    // (Since Tailwind 4.1.18 not one with a character that isn't ASCII.)
+    let word =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '%') || (md.non_ascii && !c.is_ascii());
+    if md.any_word && !modifier.is_empty() && modifier.chars().all(word) {
+        return true;
+    }
+    match bare_shape(modifier) {
+        Some("zero" | "int") => md.int,
+        Some("quarter") => md.decimal,
+        Some("decimal") => md.any_decimal,
+        _ => md.named.iter().any(|n| n == modifier),
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Variants
 
 fn check_variant(m: &Manifest, v: &str) -> Result<(), String> {
-    if v.starts_with('[') {
-        return if v.ends_with(']') && v.len() > 2 {
+    if let Some(rest) = v.strip_prefix('[') {
+        return if rest.strip_suffix(']').is_some_and(arbitrary_selector_ok) {
             Ok(())
         } else {
             Err(format!("malformed arbitrary variant `{v}:`"))
@@ -582,11 +788,12 @@ fn variant_ok(m: &Manifest, v: &str) -> bool {
         let ok = if info.kind == "compound" {
             child_variant_ok(m, info, rest)
         } else if let Some(inner) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
-            info.arbitrary && (!info.attr || attr_selector_ok(&decode_arbitrary(inner)))
+            info.arbitrary && arbitrary_variant_ok(inner) && (!info.attr || attr_selector_ok(&decode_arbitrary(inner)))
         } else {
+            // What the generator asked about `é` goes for every character that is not ASCII.
             let bare_word = info.bare_word
                 && !rest.contains(['[', ']', '(', ')'])
-                && !rest.contains(|ch| info.bare_reject.contains(ch));
+                && !rest.contains(|ch: char| info.bare_reject.contains(if ch.is_ascii() { ch } else { 'é' }));
             info.values.iter().any(|x| x == rest)
                 || ((bare_word || (info.bare_number && is_digits(rest))) && (!info.attr || attr_selector_ok(rest)))
         };
@@ -595,6 +802,18 @@ fn variant_ok(m: &Manifest, v: &str) -> bool {
         }
     }
     false
+}
+
+/// What is between `[` and `]` in a variant: something, that is [`well_formed`].
+fn arbitrary_variant_ok(inner: &str) -> bool {
+    !blank(inner) && well_formed(inner, true)
+}
+
+/// A variant that is all `[…]` (`[&:hover]:`, the child in `group-[&:hover]:`):
+/// Tailwind takes no at-rule with a `&` in it (`[@supports(selector(&:has(a)))]:`).
+/// As the value of a variant it does (`supports-[@x&]:`).
+fn arbitrary_selector_ok(inner: &str) -> bool {
+    !(inner.starts_with('@') && inner.contains('&')) && arbitrary_variant_ok(inner)
 }
 
 /// What follows a functional variant's name: `data-open`, but `@md` (Tailwind's rule).
@@ -607,8 +826,8 @@ fn variant_sep(name: &str) -> &'static str {
 }
 
 fn child_variant_ok(m: &Manifest, parent: &VariantInfo, child: &str) -> bool {
-    if child.starts_with('[') {
-        return parent.arbitrary && child.ends_with(']');
+    if let Some(rest) = child.strip_prefix('[') {
+        return parent.arbitrary && rest.strip_suffix(']').is_some_and(arbitrary_selector_ok);
     }
     // The child's own name, as registered (`hover`, `data`, `group`, `@min`)
     let child_name = m
@@ -638,7 +857,17 @@ fn marker<'a>(m: &Manifest, token: &'a str) -> Option<Option<&'a str>> {
 /// `data-*` and `aria-*`): a name, optionally an operator and a value, and a
 /// case flag after a quoted or unquoted value.
 fn attr_selector_ok(value: &str) -> bool {
-    let name_end = value.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(value.len());
+    // The name: letters, digits, `_`, `-`, what is not ASCII, and `\` with the character it escapes.
+    let mut name_end = value.len();
+    let mut chars = value.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || !c.is_ascii()) {
+            name_end = i;
+            break;
+        }
+    }
     let rest = value[name_end..].trim_start();
     if rest.is_empty() {
         return name_end == value.len();
@@ -711,7 +940,8 @@ fn var_refs(utility: &str) -> Vec<(&str, (usize, usize))> {
     let mut i = 0;
     while i + 1 < bytes.len() {
         let after_open = i > 0 && matches!(bytes[i - 1], b'(' | b':');
-        let in_var = utility[..i].ends_with("var(");
+        // By bytes: `i` can be inside a character (`content-['✓']`).
+        let in_var = bytes[..i].ends_with(b"var(");
         if bytes[i] == b'-' && bytes[i + 1] == b'-' && (after_open || in_var) {
             let start = i;
             let mut j = i + 2;
@@ -843,7 +1073,8 @@ pub fn suggest<'a>(word: &str, names: impl Iterator<Item = &'a str>) -> Option<&
     names
         .filter(|n| n.len().abs_diff(word.len()) <= max)
         .map(|n| (levenshtein(word, n), n))
-        .filter(|(d, _)| *d <= max)
+        // Not a name that has nothing of the word left: `x:` is no typo of `*:`.
+        .filter(|(d, n)| *d <= max && *d < word.chars().count().max(n.chars().count()))
         .min_by(|a, b| a.0.cmp(&b.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(b.1)))
         .map(|(_, n)| n)
 }

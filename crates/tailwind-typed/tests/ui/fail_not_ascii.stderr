@@ -1,0 +1,31 @@
+error: unknown utility `flxe`: Tailwind 4.1.5 generates nothing for it
+         |  content-['✓'] flxe é:p-2
+         |                ^^^^
+ --> tests/ui/fail_not_ascii.rs:5:17
+  |
+5 |     let _ = tw!("content-['✓'] flxe é:p-2");
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: unknown variant `é:`
+         |  content-['✓'] flxe é:p-2
+         |                     ^
+ --> tests/ui/fail_not_ascii.rs:5:17
+  |
+5 |     let _ = tw!("content-['✓'] flxe é:p-2");
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `w-[]`: an arbitrary value can't be empty
+         |  content-['é'] w-[] data-[_]:flex
+         |                ^^^^
+ --> tests/ui/fail_not_ascii.rs:7:17
+  |
+7 |     let _ = tw!("content-['é'] w-[] data-[_]:flex");
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: unknown variant `data-[_]:`
+         |  content-['é'] w-[] data-[_]:flex
+         |                     ^^^^^^^^
+ --> tests/ui/fail_not_ascii.rs:7:17
+  |
+7 |     let _ = tw!("content-['é'] w-[] data-[_]:flex");
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

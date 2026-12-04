@@ -3,9 +3,12 @@
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const MANIFEST_VERSION: u32 = 4;
-/// The oldest format version read: version 3 is version 4 without `legacy`
-/// and `shared_classes` (a legacy stylesheet is in `inputs`, by its bytes).
+pub const MANIFEST_VERSION: u32 = 5;
+/// The oldest format version read. Version 4 is version 5 with one `modifier`
+/// for a root (whatever of it takes one) where 5 has `modifiers`, and without
+/// what a newer generator asks Tailwind as well: its checks are those of the
+/// release that generated it. Version 3 is version 4 without `legacy` and
+/// `shared_classes` (a legacy stylesheet is in `inputs`, by its bytes).
 const OLDEST_MANIFEST_VERSION: u32 = 3;
 
 /// The manifest's default file name.
@@ -30,6 +33,9 @@ pub struct Manifest {
     pub classes: HashMap<String, u32>,
     /// Functional utility roots (`p`, `bg`, `border-t`) and the value shapes they accept.
     pub functional: HashMap<String, Functional>,
+    /// The modifier an arbitrary property takes: `[color:red]/50`.
+    #[serde(default)]
+    pub property_modifier: Option<Modifier>,
     pub variants: Vec<VariantInfo>,
     /// CSS custom properties defined by `@theme` or the legacy CSS. `None` when
     /// defined only on some element, so the value depends on context.
@@ -81,7 +87,7 @@ pub struct Bans {
 
 #[derive(Debug, Deserialize)]
 pub struct Functional {
-    /// Bare value shapes (`int`, `zero`, `quarter`, `decimal`, `fraction`) → properties.
+    /// Bare value shapes (`int`, `zero`, `quarter`, `decimal`, `fraction`, `percent`, `ratio`) → properties.
     #[serde(default)]
     pub bare: HashMap<String, PropSet>,
     /// Same shapes with a leading `-`, plus `var` (`-mt-(--x)`).
@@ -103,23 +109,48 @@ pub struct Functional {
     pub var: Option<PropSet>,
     /// The root on its own (`rounded`), when not in `classes`.
     pub alone: Option<PropSet>,
-    /// Bare shapes (and `var`) that accept a `/modifier`.
+    /// Bare shapes (and `var`, and `alone`: the root on its own) that accept a `/modifier`.
     #[serde(default)]
     pub mod_ok: Vec<String>,
     /// Whether `root-[sample]/50` is valid, parallel to [`Manifest::arb_samples`].
     #[serde(default)]
     pub arb_mod: Vec<bool>,
+    /// Versions 3 and 4: the modifiers of the root, whatever of it takes one.
     pub modifier: Option<Modifier>,
+    /// The modifiers of what takes one under this root, for each set of
+    /// properties that sets ([`Modifier::of`]): `shadow-md/50` is an alpha,
+    /// `shadow-red-500/50` an opacity.
+    #[serde(default)]
+    pub modifiers: Vec<Modifier>,
 }
 
+/// The `/modifier` forms a class takes.
 #[derive(Debug, Deserialize)]
 pub struct Modifier {
+    /// What the classes this is about set without a modifier.
+    pub of: Option<PropSet>,
+    /// What they set with one, where that differs (`text-[3px]/6` also sets `line-height`).
+    pub to: Option<PropSet>,
+    /// `/37`
     pub int: bool,
+    /// `/37.5`: a multiple of 0.25.
     pub decimal: bool,
+    /// `/37.3`
+    #[serde(default)]
+    pub any_decimal: bool,
+    /// `/[0.3]`
     pub arb: bool,
+    /// `/(--x)`
     pub var: bool,
+    /// Any word: `bg-linear-to-r/oklch`, `@container/sidebar`.
+    #[serde(default)]
+    pub any_word: bool,
+    /// With `any_word`: also a word with characters that are not ASCII
+    /// (`@container/menü`, before Tailwind 4.1.18).
+    #[serde(default)]
+    pub non_ascii: bool,
     pub named: Vec<String>,
-    /// Property keys a modifier adds to the base class.
+    /// Versions 3 and 4: the property keys a modifier adds.
     #[serde(default)]
     pub adds: Vec<String>,
 }

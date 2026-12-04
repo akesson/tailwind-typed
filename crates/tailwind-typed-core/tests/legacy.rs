@@ -82,14 +82,18 @@ fn every_class_name_counts_when_legacy_classes_are_allowed() {
 }
 
 /// A manifest of the format before `legacy` is read as it is (its legacy
-/// stylesheet is an input); one of a later format is refused.
+/// stylesheet is an input), and so is the one before `modifiers`; one of a
+/// later format is refused.
 #[test]
-fn the_previous_manifest_format_is_read() {
+fn the_previous_manifest_formats_are_read() {
     let json = std::fs::read_to_string(format!("{FIXTURE}/tw-manifest.json")).unwrap();
-    assert!(json.contains("\"version\": 4,"));
-    assert!(Manifest::from_json(&json.replacen("\"version\": 4,", "\"version\": 3,", 1)).is_ok());
-    for other in [2, 5] {
-        let error = Manifest::from_json(&json.replacen("\"version\": 4,", &format!("\"version\": {other},"), 1));
+    assert!(json.contains("\"version\": 5,"));
+    for earlier in [3, 4] {
+        let earlier = json.replacen("\"version\": 5,", &format!("\"version\": {earlier},"), 1);
+        assert!(Manifest::from_json(&earlier).is_ok());
+    }
+    for other in [2, 6] {
+        let error = Manifest::from_json(&json.replacen("\"version\": 5,", &format!("\"version\": {other},"), 1));
         assert!(error.is_err_and(|e| e.contains(&format!("format version {other}"))));
     }
 }

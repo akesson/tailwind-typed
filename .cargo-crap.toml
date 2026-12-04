@@ -1,0 +1,8 @@
+# CRAP (Change Risk Anti-Patterns) per function: complexity² × (1 − coverage)³ + complexity.
+# A function over the threshold is complex and not tested to match: test it,
+# or split it (complexity alone is the floor, however well it is tested).
+#
+#   cargo llvm-cov --workspace --all-features --lcov --output-path target/lcov.info
+#   cargo crap --workspace --lcov target/lcov.info
+threshold = 30
+fail-above = true

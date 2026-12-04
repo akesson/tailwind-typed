@@ -587,6 +587,7 @@ name = "tailwind-typed"
 version = "0.2.1"
 dependencies = [
  "dioxus-core",
+ "serde_json",
  "tailwind-typed-macros",
  "trybuild",
 ]

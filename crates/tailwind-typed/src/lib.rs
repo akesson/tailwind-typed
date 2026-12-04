@@ -567,3 +567,113 @@ pub mod __private {
         false
     }
 }
+
+/// What the macros expand to runs in `const` items and blocks: the compiler
+/// evaluates it, so a test of the macros can't show which of its lines ran.
+/// Here the same functions run as ordinary code.
+#[cfg(test)]
+mod tests {
+    use super::__private::*;
+
+    /// Two classes that set the same properties, and one that sets others.
+    const P2: Key = (1, 10);
+    const P4: Key = (1, 11);
+    const FLEX: Key = (2, 20);
+
+    #[test]
+    fn joins_parts_with_single_spaces() {
+        let join = |parts: &[&str]| {
+            let bytes: Vec<u8> = match joined_len(parts) {
+                0 => join::<0>(parts).to_vec(),
+                3 => join::<3>(parts).to_vec(),
+                8 => join::<8>(parts).to_vec(),
+                9 => join::<9>(parts).to_vec(),
+                n => panic!("a length the test doesn't expect: {n}"),
+            };
+            utf8(&bytes).to_string()
+        };
+        assert_eq!(join(&[]), "");
+        assert_eq!(join(&["", ""]), "");
+        assert_eq!(join(&["p-2"]), "p-2");
+        assert_eq!(join(&["", "p-2", ""]), "p-2");
+        // Empty parts (a run between two placeholders) add no space.
+        assert_eq!(join(&["flex", "", "p-2", ""]), "flex p-2");
+        assert_eq!(join(&["é", "", "p-4 ü"]), "é p-4 ü");
+    }
+
+    #[test]
+    #[should_panic(expected = "joined classes are UTF-8")]
+    fn joined_bytes_are_utf8() {
+        utf8(&[0xff]);
+    }
+
+    #[test]
+    fn joins_key_sets_in_order() {
+        let sets: &[&[Key]] = &[&[P2, FLEX], &[], &[P4]];
+        assert_eq!(keys_len(sets), 3);
+        assert_eq!(join_keys::<3>(sets), [P2, FLEX, P4]);
+        assert_eq!(keys_len(&[]), 0);
+        assert_eq!(join_keys::<0>(&[]), []);
+    }
+
+    #[test]
+    fn a_type_without_alternatives_has_none() {
+        const ALTS: &[&[Key]] = &[&[P2], &[P4]];
+        assert_eq!(alts(Some(ALTS)), ALTS);
+        assert!(alts(None).is_empty());
+    }
+
+    #[test]
+    fn the_first_class_that_conflicts_is_found() {
+        // The same properties in another class conflict; the same class doesn't.
+        assert_eq!(first_hit(&[&[P2]], &[FLEX, P4]), Some(1));
+        assert_eq!(first_hit(&[&[FLEX], &[P4]], &[P2]), Some(0));
+        assert_eq!(first_hit(&[&[P2]], &[P2, FLEX]), None);
+        assert_eq!(first_hit(&[], &[P2]), None);
+        assert_eq!(first_hit(&[&[P2]], &[]), None);
+    }
+
+    #[test]
+    fn two_parts_conflict_when_any_of_their_values_do() {
+        let size: &[&[Key]] = &[&[P2], &[FLEX]];
+        assert!(intersect(size, &[&[P4]]));
+        assert!(intersect(&[&[P4]], size));
+        assert!(!intersect(size, &[&[P2]]), "the same class");
+        assert!(!intersect(size, &[]) && !intersect(&[], size));
+    }
+
+    /// A release build ends a `tw_fmt!` with `concat`, a debug build with
+    /// `finish`: the same classes either way.
+    #[test]
+    fn release_and_debug_builds_join_alike() {
+        let pieces: &[&str] = &["p-2  ", " flex\n", "", "  mt-2"];
+        let literal = [("p-2", P2, "both set `padding`"), ("mt-2", (3, 30), "both set `margin-top`")];
+        let debug = finish(pieces, &literal, &[("x", "flex", &[FLEX], 0)]);
+        let release = concat(pieces);
+        assert_eq!(debug, "p-2 flex mt-2");
+        assert_eq!(release, debug);
+        // Only a debug build keeps the keys, for the check when it is composed.
+        assert_eq!(&*debug.keys, [P2, (3, 30), FLEX]);
+        assert!(release.keys.is_empty());
+        assert_eq!(concat(&[]), "");
+    }
+
+    #[test]
+    #[should_panic(expected = "tw_fmt!: `p-2` conflicts with a class in `{x}` (`p-4`): both set `padding`")]
+    fn a_part_that_conflicts_with_the_literal_panics() {
+        finish(&["p-2 ", "p-4"], &[("p-2", P2, "both set `padding`")], &[("x", "p-4", &[P4], 0)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "`{a}` (`p-2`) and `{b}` (`p-4`) contain classes that set the same properties")]
+    fn two_parts_that_conflict_panic() {
+        finish(&["p-2", " ", "p-4"], &[], &[("a", "p-2", &[P2], 0), ("b", "p-4", &[P4], 1)]);
+    }
+
+    /// `{0} … {0}`: one argument written twice repeats it on purpose.
+    #[test]
+    fn a_part_does_not_conflict_with_itself() {
+        let twice = finish(&["p-2", " ", "p-2"], &[], &[("0", "p-2", &[P2, P4], 0), ("0", "p-2", &[P2, P4], 0)]);
+        assert_eq!(twice, "p-2 p-2");
+    }
+}

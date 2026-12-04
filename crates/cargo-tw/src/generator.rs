@@ -31,7 +31,8 @@ fn files(other: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
     let mut files = vec![("tw-manifest.mjs", SCRIPT.to_string()), ("legacy-facts.mjs", LEGACY_FACTS.to_string())];
     match other {
         Some(v) => {
-            if !v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')) {
+            // An empty version would be npm's "any": the newest Tailwind, unpinned.
+            if v.is_empty() || !v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')) {
                 return Err(format!("tailwind_version `{v}` is not a version number"));
             }
             let mut pkg: serde_json::Value = serde_json::from_str(PACKAGE).expect("embedded package.json");
@@ -88,6 +89,8 @@ fn install(version: Option<&str>) -> Result<PathBuf, String> {
     let status = npm()
         .args([if other.is_none() { "ci" } else { "install" }, "--no-audit", "--no-fund", "--loglevel=error"])
         .current_dir(&tmp)
+        // What npm says is not the command's output (`cargo tw dead` prints a list).
+        .stdout(std::io::stderr())
         .status()
         .map_err(|e| format!("can't run npm ({e}); the generator needs Node.js and npm"));
     if !status.as_ref().is_ok_and(|s| s.success()) {
@@ -189,5 +192,57 @@ impl<'a> Generator<'a> {
             c.env("CARGO_TW", exe);
         }
         Ok(c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{files, pinned_version, LOCK, PACKAGE};
+
+    fn names(files: &[(&'static str, String)]) -> Vec<&'static str> {
+        files.iter().map(|(name, _)| *name).collect()
+    }
+
+    #[test]
+    fn the_pinned_version_installs_from_the_lockfile() {
+        let lock: serde_json::Value = serde_json::from_str(LOCK).unwrap();
+        assert_eq!(
+            lock["packages"]["node_modules/tailwindcss"]["version"],
+            pinned_version(),
+            "the lockfile's Tailwind"
+        );
+        let files = files(None).unwrap();
+        assert_eq!(names(&files), ["tw-manifest.mjs", "legacy-facts.mjs", "package.json", "package-lock.json"]);
+        assert_eq!(files[2].1, PACKAGE);
+        assert_eq!(files[3].1, LOCK);
+    }
+
+    #[test]
+    fn another_version_is_resolved_by_npm() {
+        let files = files(Some("4.2.4")).unwrap();
+        // No lockfile: it pins the other version.
+        assert_eq!(names(&files), ["tw-manifest.mjs", "legacy-facts.mjs", "package.json"]);
+        let package: serde_json::Value = serde_json::from_str(&files[2].1).unwrap();
+        let pinned: serde_json::Value = serde_json::from_str(PACKAGE).unwrap();
+        assert_eq!(package["dependencies"]["tailwindcss"], "4.2.4");
+        assert_eq!(package["dependencies"]["@tailwindcss/oxide"], "4.2.4");
+        // The rest is as pinned.
+        assert_eq!(package["dependencies"]["postcss"], pinned["dependencies"]["postcss"]);
+        assert_eq!(package["type"], "module");
+        assert!(super::files(Some("4.3.0-beta.1+build")).is_ok());
+    }
+
+    /// The version goes into a `package.json` that npm installs: nothing but
+    /// a version number may get there (a range, a path, a URL, another package).
+    #[test]
+    fn a_version_must_be_a_version_number() {
+        for version in ["", "4.1.5 || 3", "^4.1.5", "file:../evil", "npm:evil@1.0.0", "https://x.test/t.tgz", "4.1.5\n"]
+        {
+            assert_eq!(
+                files(Some(version)).unwrap_err(),
+                format!("tailwind_version `{version}` is not a version number"),
+                "{version:?}"
+            );
+        }
     }
 }

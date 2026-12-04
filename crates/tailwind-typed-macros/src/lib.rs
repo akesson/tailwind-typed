@@ -723,7 +723,7 @@ fn check_literal(
 }
 
 /// An item that makes cargo rebuild the crate when a manifest, one of its
-/// inputs or the link to the projects changes, emitted once per crate (it costs compile time: rustc reads
+/// inputs, the link to the projects or `$TAILWIND_TYPED_MANIFEST` changes, emitted once per crate (it costs compile time: rustc reads
 /// the files). include_bytes! in an unused fn: cargo tracks the file, but a
 /// non-generic fn body isn't encoded in the rlib and is never linked, so the
 /// bytes reach neither the rlib nor the binary. (A `const _` put them into
@@ -762,9 +762,13 @@ fn track_manifest(m: &Loaded) -> proc_macro2::TokenStream {
     paths.sort();
     paths.dedup();
     let paths = paths.iter().map(|p| p.to_string_lossy().into_owned());
+    // The variable that can name the manifest decides too: read in the crate
+    // (the macro's own `std::env::var` is nothing cargo knows of), so cargo
+    // rebuilds it when the variable is set, unset or changed.
     quote! {
         #[allow(dead_code)]
         fn __tailwind_typed_manifest() {
+            let _ = ::core::option_env!(#MANIFEST_ENV);
             #(let _ = include_bytes!(#paths);)*
         }
     }

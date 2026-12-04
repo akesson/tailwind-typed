@@ -20,6 +20,8 @@ dioxus-core = { version = "0.7", optional = true, default-features = false }
 
 [dev-dependencies]
 trybuild = "1"
+# tests/projects.rs edits manifests.
+serde_json.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true

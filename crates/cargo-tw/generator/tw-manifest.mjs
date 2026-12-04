@@ -33,7 +33,7 @@ import { pathToFileURL } from 'node:url'
 import { canonical, contentHash, legacyFacts } from './legacy-facts.mjs'
 
 const require = createRequire(import.meta.url)
-const MANIFEST_VERSION = 4
+const MANIFEST_VERSION = 5
 
 const args = process.argv.slice(2)
 const flags = new Set(args.filter((a) => a.startsWith('--')))
@@ -188,7 +188,12 @@ const props = (candidate) => intern(decls(candidate))
 if (flags.has('--resolve')) {
   const lines = fs.readFileSync(0, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean)
   const out = {}
-  for (const c of lines) { const d = decls(c); out[c] = d ? keysOf(d) : null }
+  for (const c of lines) {
+    // Tailwind's CSS for a class it should have refused (`w-['a]`) may not parse.
+    let d
+    try { d = decls(c) } catch (e) { fail(`\`${c}\`: ${e.message}`) }
+    out[c] = d ? keysOf(d) : null
+  }
   await emit(JSON.stringify(out, null, 1) + '\n')
 }
 
@@ -324,32 +329,97 @@ if (compiled.root && compiled.root !== 'none') sources.push({ ...compiled.root, 
 const classes = {}
 // low bit: the class takes a modifier (bg-red-500/50, text-sm/6)
 const encode = (p, takesModifier) => p * 2 + (takesModifier ? 1 : 0)
-const modifierNames = new Map() // root -> Set of named modifiers seen in metadata
-for (const [name, meta] of ds.getClassList()) {
-  const p = props(name)
-  if (p === null) continue
-  // The metadata misses some modifiers (`shadow/20` is valid), so probe as well.
-  classes[name] = encode(p, meta.modifiers?.length || ok(`${name}/50`))
-  if (meta.modifiers?.length) {
-    for (const root of rootsOf(name)) {
-      if (!modifierNames.has(root)) modifierNames.set(root, new Set())
-      for (const m of meta.modifiers) modifierNames.get(root).add(m)
-    }
-  }
-}
-function rootsOf(name) {
-  const n = name.replace(/^-/, '')
-  return functionalRoots.filter((r) => n.startsWith(r + '-'))
-}
-
-// Static utilities getClassList() leaves out (deprecated ones: `break-words` in 4.3).
-for (const name of ds.utilities.keys('static')) {
-  if (classes[name] !== undefined) continue
+// A class the list leaves out, if Tailwind generates something for it.
+const unlisted = (name) => {
+  if (classes[name] !== undefined) return
   const p = props(name)
   if (p !== null) classes[name] = encode(p, ok(`${name}/50`))
 }
+// Words to try as a modifier (section 2): the ones the list names
+// (`text-sm/tight`) and the last word of every class (`text-sm/none`, as in
+// `leading-none`, is not named).
+const modifierWords = new Set()
+for (const [name, meta] of ds.getClassList()) {
+  const p = props(name)
+  if (p === null) continue
+  // The metadata misses some modifiers (`shadow/20` is valid) and names some
+  // that the class doesn't take (`shadow-inherit/50`), so each is asked.
+  classes[name] = encode(p, ok(`${name}/50`) || (meta.modifiers ?? []).some((m) => ok(`${name}/${m}`)))
+  for (const word of [...(meta.modifiers ?? []), name.slice(name.lastIndexOf('-') + 1)]) {
+    // Not a number: that is a bare value (`text-sm/6`), which `modifierFacts` asks about.
+    if (/^[a-z\d][\w-]*$/i.test(word) && !/^\d+$/.test(word)) modifierWords.add(word)
+  }
+}
+
+// Static utilities getClassList() leaves out (deprecated ones: `break-words` in 4.3).
+for (const name of ds.utilities.keys('static')) unlisted(name)
+
+// Names it leaves out (`max-w-screen-sm`, from `--breakpoint-sm`; `filter-none`;
+// `@container-size`): every root is asked about every name the theme has and
+// the last word of every class. `--font-weight-bold` gives `weight-bold` and
+// `bold`: where its namespace ends is the utility's to say.
+{
+  const names = new Set(modifierWords)
+  for (const [key] of ds.theme.entries()) {
+    const name = key.slice(2)
+    if (name.includes('--')) continue // `--text-sm--line-height`: part of `--text-sm`
+    for (let i = name.indexOf('-'); i >= 0; i = name.indexOf('-', i + 1)) names.add(name.slice(i + 1))
+  }
+  // Not a number: that is a bare value, which section 2 asks about.
+  const values = [...names].filter((v) => v !== '' && !/^[\d.]+%?$/.test(v))
+  for (const root of functionalRoots) for (const v of values) unlisted(`${root}-${v}`)
+}
+
+// A percentage that only some range of is accepted (`font-stretch-73%`: 50% to
+// 200%), where section 2 finds that `13%` is not: each one that is.
+for (const root of functionalRoots) {
+  const listed = Object.keys(classes).some((c) => c.startsWith(`${root}-`) && /^\d+%$/.test(c.slice(root.length + 1)))
+  if (listed && !ok(`${root}-13%`)) for (let n = 0; n <= 1000; n++) unlisted(`${root}-${n}%`)
+}
 
 const classNames = Object.keys(classes)
+
+// The root a class belongs to, as the checker's `longest_root`: the class
+// itself (`shadow`) or the longest root it starts with (`border-t` of `border-t-2`).
+const isRoot = new Set(functionalRoots)
+function rootOf(name) {
+  const n = name.replace(/^-/, '')
+  if (isRoot.has(n)) return n
+  for (let i = n.lastIndexOf('-'); i > 0; i = n.lastIndexOf('-', i - 1)) {
+    if (isRoot.has(n.slice(0, i))) return n.slice(0, i)
+  }
+  return null
+}
+// root -> what the classes of it that take a modifier set (-> the first such class)
+const modifiable = new Map()
+for (const name of classNames) {
+  const root = classes[name] % 2 ? rootOf(name) : null
+  if (root === null) continue
+  if (!modifiable.has(root)) modifiable.set(root, new Map())
+  const set = classes[name] >> 1
+  if (!modifiable.get(root).has(set)) modifiable.get(root).set(set, name)
+}
+
+// The `/modifier` forms `c` takes, and what it sets with one where that
+// differs (`text-[3px]/6` also sets `line-height`).
+function modifierFacts(c) {
+  const takes = (modifier) => ok(`${c}/${modifier}`)
+  // `end-4/37` is a fraction (as `end-7/9` is), not `end-4` with a modifier.
+  // (`bg-linear-45/9` is one with a modifier: any word is.)
+  const fraction = /-\d+$/.test(c) && ok(c.replace(/\d+$/, '7/9')) && !takes('zz')
+  const m = { int: !fraction && takes('37'), decimal: takes('37.5'), arb: takes('[0.3]'), var: takes('(--x)') }
+  // Not only a multiple of 0.25
+  if (takes('37.3')) m.any_decimal = true
+  // Any word: a color space (`bg-linear-to-r/oklch`), a container's name (`@container/sidebar`)
+  if (takes('zz')) m.any_word = true
+  // …with any character (Tailwind 4.1.18 and later: ASCII only)
+  if (m.any_word && takes('é')) m.non_ascii = true
+  m.named = m.any_word ? [] : [...modifierWords].filter(takes).sort()
+  const modifier = [...(fraction ? [] : ['50']), ...m.named, '[0.3]', '(--x)'].find(takes)
+  const [without, to] = [props(c), modifier === undefined ? null : props(`${c}/${modifier}`)]
+  if (to !== null && to !== without) m.to = to
+  return m
+}
 
 // ---------------------------------------------------------------------------
 // 2. Functional utilities accept open-ended values (p-13, w-7/9, bg-[#abc],
@@ -359,7 +429,9 @@ const classNames = Object.keys(classes)
 // of CSS data types they satisfy (Tailwind's own inferDataType predicates,
 // ported in tailwind-typed-core), so one sample per type signature suffices.
 
-const BARE = { int: '13', zero: '0', quarter: '13.25', decimal: '13.3', fraction: '7/9' }
+const BARE = { int: '13', zero: '0', quarter: '13.25', decimal: '13.3', fraction: '7/9', percent: '13%',
+  // A fraction of multiples of 0.25 (`aspect-1.5/2`, since Tailwind 4.2)
+  ratio: '7.5/9.25' }
 const ARBITRARY_SAMPLES = [
   '#caedd5', 'rgb(1_2_3)', 'red', 'transparent', '3px', '-2px', '1.5rem', '0', '50%', '2', '1.5', '-1',
   '16/9', '45deg', 'url(x.png)', 'linear-gradient(red,blue)', 'center', 'top_left', 'cover', 'auto',
@@ -369,7 +441,9 @@ const ARBITRARY_SAMPLES = [
 ]
 const DATA_TYPES = ['color', 'length', 'percentage', 'ratio', 'number', 'integer', 'url', 'position',
   'bg-size', 'line-width', 'image', 'family-name', 'generic-name', 'absolute-size', 'relative-size',
-  'angle', 'vector']
+  'angle', 'vector',
+  // A hint only (`bg-[size:10px]`): no value is taken to be one.
+  'size']
 
 const functional = {}
 for (const root of ds.utilities.keys('functional').sort()) {
@@ -380,16 +454,21 @@ for (const root of ds.utilities.keys('functional').sort()) {
     put('neg', shape, props(`-${root}-${v}`))
   }
   // Which value shapes take a modifier: border-[red]/50 does, border-2/50 doesn't
+  // (and `alone`, below: the root on its own, `shadow/50`)
+  // (a modifier of any form: `end-13.25/[0.3]` is taken since Tailwind 4.2, `end-13.25/50` is not)
   f.mod_ok = [
-    ...Object.entries(BARE).filter(([s, v]) => s !== 'fraction' && ok(`${root}-${v}/50`)).map(([s]) => s),
+    ...Object.entries(BARE)
+      .filter(([, v]) => !v.includes('/') && ['50', '[0.3]', '(--x)'].some((md) => ok(`${root}-${v}/${md}`)))
+      .map(([s]) => s),
     ...(ok(`${root}-(--x)/50`) ? ['var'] : []),
   ]
   f.arb_mod = ARBITRARY_SAMPLES.map((s) => ok(`${root}-[${s}]/50`))
   f.arb = ARBITRARY_SAMPLES.map((s) => props(`${root}-[${s}]`))
   if (f.arb.every((x) => x === null)) delete f.arb
-  for (const t of DATA_TYPES) {
-    put('arb_typed', t, props(`${root}-[${t}:var(--x)]`))
-    put('var_typed', t, props(`${root}-(${t}:--x)`))
+  // `*`: a hint that is none of the types (`font-[zz:3px]` is a weight, as no hint would say of `3px`)
+  for (const [t, hint] of [...DATA_TYPES.map((t) => [t, t]), ['*', 'zz']]) {
+    put('arb_typed', t, props(`${root}-[${hint}:var(--x)]`))
+    put('var_typed', t, props(`${root}-(${hint}:--x)`))
   }
   // Untyped `(--x)`: Tailwind can't see the value, so it picks a fixed
   // property (bg-(--x) is background-color). The macro compares this with
@@ -402,20 +481,19 @@ for (const root of ds.utilities.keys('functional').sort()) {
   // `rounded`, `shadow`: the root alone, when getClassList() leaves it out
   const alone = classes[root] === undefined ? props(root) : null
   if (alone !== null) f.alone = alone
-  // Modifiers: probe on a class from this root that advertises modifiers.
-  const base = modifierNames.has(root) &&
-    classNames.find((c) => c.startsWith(root + '-') && rootsOf(c).at(-1) === root && ok(`${c}/50`))
-  if (base) {
-    const m = {}
-    for (const [shape, s] of Object.entries({ int: '37', decimal: '37.5', arb: '[0.3]', var: '(--x)' })) {
-      m[shape] = ok(`${base}/${s}`)
-    }
-    // Properties a modifier adds (shadow-md/20 sets --tw-shadow-alpha)
-    const without = new Set(propSets[props(base)])
-    m.adds = propSets[props(`${base}/50`)].filter((k) => !without.has(k))
-    m.named = [...modifierNames.get(root)].filter((n) => !/^\d+(\.\d+)?$/.test(n) &&
-      ok(`${base}/${n}`)).sort()
-    f.modifier = m
+  // Modifiers, for each set of properties that something of this root which
+  // takes one sets: `shadow-md/50` (an alpha) is not `shadow-red-500/50` (an
+  // opacity), nor `text-sm/6` (a line height) `text-red-500/50`.
+  const takers = new Map(modifiable.get(root))
+  const taker = (set, c) => { if (set != null && !takers.has(set)) takers.set(set, c) }
+  for (const s of f.mod_ok) taker(s === 'var' ? v : f.bare?.[s], `${root}-${s === 'var' ? '(--x)' : BARE[s]}`)
+  f.arb_mod.forEach((yes, i) => { if (yes) taker(f.arb?.[i], `${root}-[${ARBITRARY_SAMPLES[i]}]`) })
+  if (alone !== null && ok(`${root}/50`)) {
+    taker(alone, root)
+    f.mod_ok.push('alone')
+  }
+  if (takers.size) {
+    f.modifiers = [...takers].sort(([a], [b]) => a - b).map(([set, c]) => ({ of: set, ...modifierFacts(c) }))
   }
   if (Object.keys(f).length) functional[root] = f
 }
@@ -434,8 +512,9 @@ const variants = ds.getVariants().map((v) => {
     arbitrary: v.isArbitrary && ok(`${v.name}${sep}[open]:flex`),
     // `data-open`, `supports-grid`: any bare word accepted
     bare_word: ok(`${v.name}${sep}zz:flex`),
-    // …except one with these characters (4.1.5 accepts `supports-a@b`, later versions don't)
-    bare_reject: kind === 'functional' ? [...'!#$%&*+,.;=?@^`|~\'"\\<>'].filter((ch) => !ok(`${v.name}${sep}a${ch}b:flex`)).join('') : '',
+    // …except one with these characters (4.1.5 accepts `supports-a@b`, later versions
+    // don't); `é` is asked for every character that is not ASCII
+    bare_reject: kind === 'functional' ? [...'!#$%&*+,.;=?@^`|~\'"\\<>é'].filter((ch) => !ok(`${v.name}${sep}a${ch}b:flex`)).join('') : '',
     // `data-*`/`aria-*` in 4.3: the value must form a valid attribute selector
     attr: kind === 'functional' && ok(`${v.name}${sep}[x]:flex`) && !ok(`${v.name}${sep}[.x]:flex`),
     // `nth-3`: any bare integer accepted
@@ -707,6 +786,8 @@ const manifest = {
   prop_sets: propSets,
   classes,
   functional,
+  // The modifier of an arbitrary property: `[color:red]/50`.
+  property_modifier: modifierFacts('[color:red]'),
   variants,
   // name -> value; null when defined only on some element (value unknown)
   vars: Object.fromEntries([...Object.entries(vars), ...[...localVars].filter((v) => !(v in vars)).map((v) => [v, null])]
