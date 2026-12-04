@@ -236,7 +236,8 @@ disagreements.
 ## Setup
 
 1. Install the tool, in the same version as the `tailwind-typed` dependency (they are released
-   together, and `cargo tw check` fails when they differ):
+   together; `cargo tw check` fails when the tool is the newer of the two or from another release
+   line, and warns when it is the older):
 
    ```sh
    cargo binstall cargo-tw@0.2.1          # prebuilt binary (Linux, macOS, Windows)
@@ -308,8 +309,8 @@ disagreements.
    Commit `tw-manifest.json` (one entry per line, so it diffs and merges), so a build needs neither
    Node nor `cargo-tw`; or keep it out of git and run `cargo tw manifest` before every build.
    In CI, run `cargo tw check`: it fails if the manifest is stale (and says which entries
-   changed), a literal is unsorted, the inline file is outdated, or `cargo-tw` and the
-   `tailwind-typed` in `Cargo.lock` are different releases. `cargo tw manifest --report` lists legacy elements that Tailwind already
+   changed), a literal is unsorted, the inline file is outdated, or `cargo-tw` is newer than
+   the `tailwind-typed` in `Cargo.lock` or from another release line (an older one only warns). `cargo tw manifest --report` lists legacy elements that Tailwind already
    styles. The legacy CSS must exist first, so if it's a build output, run the check after the build
    (a missing legacy file doesn't make the macro report the manifest stale).
 5. Depend on `tailwind-typed`: `cargo add tailwind-typed@0.2` (with `--features dioxus` for

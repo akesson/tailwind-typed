@@ -246,7 +246,7 @@ fn run_in(args: &Args, config: &Path, run: &[PathBuf]) -> Result<bool, String> {
     match args.cmd.as_str() {
         "fmt" => fmt(&project, check),
         // Not every project of a workspace writes an inline file.
-        "inline" if several && read_config(config)?.get("inline").is_none() => {
+        "inline" if several && !has_inline(&read_config(config)?) => {
             println!("no \"inline\" in this config: nothing to write");
             Ok(true)
         }
@@ -265,7 +265,10 @@ fn run_in(args: &Args, config: &Path, run: &[PathBuf]) -> Result<bool, String> {
 /// the projects still run.
 fn workspace_projects(config: Option<&Path>) -> Result<(Vec<PathBuf>, bool), String> {
     let start = match config {
-        Some(c) => canonical(c)?.parent().expect("a file has a parent").to_path_buf(),
+        Some(c) => {
+            let c = canonical(c)?;
+            c.parent().ok_or_else(|| format!("{}: not a tailwind-typed.json", c.display()))?.to_path_buf()
+        }
         None => canonical(&std::env::current_dir().map_err(|e| e.to_string())?)?,
     };
     let origin = workspace_root(&start).unwrap_or(start);
@@ -430,6 +433,12 @@ fn canonical(p: &Path) -> Result<PathBuf, String> {
 /// The config as JSON.
 pub(crate) fn read_config(config: &Path) -> Result<serde_json::Value, String> {
     serde_json::from_str(&std::fs::read_to_string(config).map_err(at(config))?).map_err(at(config))
+}
+
+/// Whether the config names an inline file: `null`, `false` and `""` are
+/// unset, as for the generator.
+fn has_inline(cfg: &serde_json::Value) -> bool {
+    cfg.get("inline").is_some_and(|v| !(v.is_null() || v == false || v == ""))
 }
 
 /// The manifest the config writes, if it exists; an error if it is stale (as
@@ -703,13 +712,12 @@ fn checked_classes(project: &Project) -> BTreeSet<String> {
 /// input, Tailwind then generates exactly those classes and nothing for words
 /// in legacy class strings.
 fn inline(project: &Project, check: bool) -> Result<bool, String> {
-    let root = &project.root;
     let cfg = read_config(&project.config)?;
     let out = cfg
         .get("inline")
         .and_then(|v| v.as_str())
         .ok_or("set \"inline\": \"path/to/tw-inline.css\" in tailwind-typed.json")?;
-    let out = root.join(out);
+    let out = project::config_path(&project.config, out);
     let classes = checked_classes(project);
     // Tailwind expands braces in `@source inline("…")` (`p-{2,4}`), so a class
     // with a brace would be generated as some other class, or not parse.
@@ -1211,13 +1219,17 @@ fn locked_versions<'a>(lock: &'a str, package: &str) -> Vec<&'a str> {
 #[derive(Debug, PartialEq)]
 enum Versions {
     Same,
-    /// Another patch of the same release line.
-    Patch,
+    /// The dependency is a later release of the same line, which reads the
+    /// manifest this cargo-tw writes (or they differ only in a pre-release tag).
+    ToolOlder,
+    /// The dependency is an earlier release of the same line, which may not
+    /// read the manifest this cargo-tw writes (0.2.0 doesn't read 0.2.1's).
+    ToolNewer,
     Incompatible,
 }
 
-/// A version's release line: `major`, or `0.minor` before 1.0. Versions of
-/// one line are compatible (the newer reads the manifest of the older).
+/// A version's release line: `major`, or `0.minor` before 1.0. Within one
+/// line, the newer reads the manifest of the older.
 fn release_line(version: &str) -> (&str, &str) {
     let mut parts = version.split('.');
     let major = parts.next().unwrap_or_default();
@@ -1226,35 +1238,49 @@ fn release_line(version: &str) -> (&str, &str) {
 }
 
 fn compare_versions(ours: &str, theirs: &str) -> Versions {
+    // `0.2.1-rc.1` counts as `0.2.1`: a pre-release is not told from its release.
+    let numbers = |v: &str| v.split(['.', '-', '+']).map_while(|n| n.parse::<u64>().ok()).collect::<Vec<_>>();
     if ours == theirs {
         Versions::Same
-    } else if release_line(ours) == release_line(theirs) {
-        Versions::Patch
-    } else {
+    } else if release_line(ours) != release_line(theirs) {
         Versions::Incompatible
+    } else if numbers(ours) > numbers(theirs) {
+        Versions::ToolNewer
+    } else {
+        Versions::ToolOlder
     }
 }
 
 /// Whether the `tailwind-typed` the project builds with (in the nearest
 /// `Cargo.lock`) goes with this cargo-tw: the macro reads the manifest this
-/// tool writes, so they are released together. No lockfile or no such
-/// dependency: nothing to compare.
+/// tool writes, so they are released together. It is `tailwind-typed-core`
+/// that reads it, and `tailwind-typed` 0.2.1 and older take any later patch
+/// of it, so that is the version compared. No lockfile or no such dependency:
+/// nothing to compare.
 fn versions_match(project: &Project) -> bool {
+    const READER: &str = "tailwind-typed-core";
     let ours = env!("CARGO_PKG_VERSION");
     let Some(lock) = project.root.ancestors().map(|d| d.join("Cargo.lock")).find(|p| p.is_file()) else { return true };
     let shown = project.rel(&lock);
     let Ok(text) = std::fs::read_to_string(&lock) else { return true };
     let mut ok = true;
-    for theirs in locked_versions(&text, "tailwind-typed") {
+    for theirs in locked_versions(&text, READER) {
         match compare_versions(ours, theirs) {
             Versions::Same => {}
-            Versions::Patch => eprintln!(
-                "warning: {shown} has tailwind-typed {theirs}, this is cargo-tw {ours}; install the same version"
-            ),
+            Versions::ToolOlder => {
+                eprintln!("warning: {shown} has {READER} {theirs}, this is cargo-tw {ours}; install the same version")
+            }
+            Versions::ToolNewer => {
+                eprintln!(
+                    "error: {shown} has {READER} {theirs}, which may not read the manifest this cargo-tw {ours} \
+                     writes: update tailwind-typed, or install cargo-tw {theirs} (`cargo install cargo-tw@{theirs}`)"
+                );
+                ok = false;
+            }
             Versions::Incompatible => {
                 eprintln!(
-                    "error: {shown} has tailwind-typed {theirs}, but this is cargo-tw {ours}. They are released \
-                     together: install cargo-tw {theirs} (`cargo install cargo-tw@{theirs}`), or update the dependency"
+                    "error: {shown} has {READER} {theirs}, but this is cargo-tw {ours}. They are released \
+                     together: install cargo-tw {theirs} (`cargo install cargo-tw@{theirs}`), or update tailwind-typed"
                 );
                 ok = false;
             }
@@ -1272,7 +1298,7 @@ fn check_all(project: &Project) -> Result<bool, String> {
     let mut ok = versions_match(project);
     ok &= generator::run(config, &["--check"])?;
     ok &= fmt(project, true)?;
-    if cfg.get("inline").is_some() {
+    if has_inline(&cfg) {
         ok &= inline(project, true)?;
     }
     if cfg.get("lint").and_then(|v| v.as_bool()) == Some(true) {
@@ -1286,7 +1312,7 @@ fn check_all(project: &Project) -> Result<bool, String> {
             // An app's stylesheet says more than its project's config.
             let css = |config: &PathBuf| {
                 let input = read_config(config).ok().and_then(|cfg| Some(cfg.get("input")?.as_str()?.to_string()));
-                input.map_or_else(|| project.rel(config), |i| project.rel(&config.with_file_name(i)))
+                input.map_or_else(|| project.rel(config), |i| project.rel(&project::config_path(config, &i)))
             };
             let apps: Vec<_> =
                 found.apps.iter().map(|(app, config)| format!("`{app}` (CSS from {})", css(config))).collect();
@@ -1646,9 +1672,14 @@ mod tests {
     #[test]
     fn compares_release_lines() {
         assert_eq!(compare_versions("0.1.0", "0.1.0"), Versions::Same);
-        assert_eq!(compare_versions("0.1.0", "0.1.3"), Versions::Patch);
+        assert_eq!(compare_versions("0.1.0", "0.1.3"), Versions::ToolOlder);
+        assert_eq!(compare_versions("0.1.3", "0.1.0"), Versions::ToolNewer);
+        assert_eq!(compare_versions("0.1.10", "0.1.9"), Versions::ToolNewer);
+        assert_eq!(compare_versions("0.1.3", "0.1.3-rc.1"), Versions::ToolOlder);
+        assert_eq!(compare_versions("0.1.3-rc.1", "0.1.3"), Versions::ToolOlder);
+        assert_eq!(compare_versions("0.1.4-rc.1", "0.1.3"), Versions::ToolNewer);
         assert_eq!(compare_versions("0.1.0", "0.2.0"), Versions::Incompatible);
-        assert_eq!(compare_versions("1.2.0", "1.4.1"), Versions::Patch);
+        assert_eq!(compare_versions("1.2.0", "1.4.1"), Versions::ToolOlder);
         assert_eq!(compare_versions("1.2.0", "2.0.0"), Versions::Incompatible);
     }
     use std::path::PathBuf;

@@ -56,6 +56,8 @@ pub use tailwind_typed_macros::{tw, tw_fmt, TwVariant};
 
 /// A class list checked by `tw!` or `#[derive(TwVariant)]`. Only the macros
 /// create one, so holding a `Tw` means the classes passed the check.
+// Derived, so that a `Tw` const can be a `match` pattern. The macros write the
+// keys in the order of the classes, so equal classes are equal.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tw {
     classes: &'static str,

@@ -18,7 +18,6 @@ pub type PropSet = u32;
 pub struct Manifest {
     version: u32,
     pub tailwind: String,
-    #[serde(default)]
     pub bans: Bans,
     /// Tailwind's data-type names, in the order the generator probed them.
     pub data_types: Vec<String>,
@@ -36,16 +35,13 @@ pub struct Manifest {
     /// defined only on some element, so the value depends on context.
     pub vars: HashMap<String, Option<String>>,
     /// Patterns for variables defined outside CSS (inline styles). Trailing `*` = prefix.
-    #[serde(default)]
     pub extra_vars: Vec<String>,
     /// Class name → why using it is unsafe given the legacy CSS (a `tw!` error).
     pub collisions: HashMap<String, String>,
     /// Class name → legacy elements Tailwind's rule already styles, because
     /// the sources spell the class outside `tw!`. Repo-level, not a `tw!` error.
-    #[serde(default)]
     pub emission: HashMap<String, String>,
     /// Legacy classes accepted in `tw!` literals (config `allow_legacy_classes`).
-    #[serde(default)]
     pub legacy_classes: HashSet<String>,
     /// The config the manifest was generated from: its path relative to the
     /// manifest, and the fields the manifest depends on as they were (`null`
@@ -54,7 +50,6 @@ pub struct Manifest {
     pub config: Option<ConfigInput>,
     /// Project files the manifest was generated from, relative to the manifest
     /// (`/`-separated), with their [`content_hash`] at generation time.
-    #[serde(default)]
     pub inputs: BTreeMap<String, String>,
     /// Legacy stylesheets the manifest was generated from, relative to the
     /// manifest, each with the hash of what the manifest takes from it
