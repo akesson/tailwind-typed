@@ -43,7 +43,9 @@
 //! pinned Tailwind's design system by `cargo tw manifest`. The macro uses the
 //! manifest of the compiling crate's project: the nearest `tailwind-typed.json`
 //! (or `tw-manifest.json`) in the crate's directory or its parents decides
-//! which, unless `$TAILWIND_TYPED_MANIFEST` names one.
+//! which, unless `$TAILWIND_TYPED_MANIFEST` names one. A `tailwind-typed.json`
+//! that is a link to several projects (`{ "project": ["../shop", "../admin"] }`,
+//! for a crate that several apps compile) makes the macro check against each.
 
 use std::borrow::Cow;
 use std::fmt;

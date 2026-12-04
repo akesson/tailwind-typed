@@ -82,6 +82,40 @@ pub fn conflict_reason(props: &[String]) -> String {
     format!("both set {props}; which one wins depends on stylesheet order")
 }
 
+/// [`check_classes`] against the manifest of each project a crate belongs to
+/// (`projects`: a name for messages, and the manifest; at least one). A class
+/// list must pass in every project: a problem that not all of them have names
+/// those that do. The conflict keys are the first project's.
+pub fn check_classes_in(projects: &[(&str, &Manifest)], input: &str) -> Checked {
+    let mut all = projects.iter().map(|(_, m)| check_classes(m, input));
+    let mut first = all.next().expect("at least one project");
+    let rest: Vec<Checked> = all.collect();
+    if rest.iter().all(|c| c.diagnostics == first.diagnostics) {
+        return first;
+    }
+    // (diagnostic, the projects that report it), in the order found
+    let mut merged: Vec<(Diagnostic, Vec<&str>)> = Vec::new();
+    for (checked, (name, _)) in std::iter::once(&first).chain(&rest).zip(projects) {
+        for d in &checked.diagnostics {
+            match merged.iter_mut().find(|(known, _)| known == d) {
+                Some((_, names)) => names.push(name),
+                None => merged.push((d.clone(), vec![name])),
+            }
+        }
+    }
+    merged.sort_by_key(|(d, _)| d.start);
+    first.diagnostics = merged
+        .into_iter()
+        .map(|(mut d, names)| {
+            if names.len() < projects.len() {
+                d.message = format!("{} (in the project of {})", d.message, names.join(", "));
+            }
+            d
+        })
+        .collect();
+    first
+}
+
 /// [`check`], plus the conflict keys of the accepted classes.
 pub fn check_classes(m: &Manifest, input: &str) -> Checked {
     let mut diags = Vec::new();

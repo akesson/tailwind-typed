@@ -194,11 +194,11 @@ disagreements.
    together, and `cargo tw check` fails when they differ):
 
    ```sh
-   cargo binstall cargo-tw@0.1.2          # prebuilt binary (Linux, macOS, Windows)
-   cargo install cargo-tw@0.1.2 --locked  # or built from source
+   cargo binstall cargo-tw@0.2.0          # prebuilt binary (Linux, macOS, Windows)
+   cargo install cargo-tw@0.2.0 --locked  # or built from source
    ```
 
-   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.1.2 cargo-tw`
+   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.2.0 cargo-tw`
    (`cargo binstall --git … cargo-tw` for the binary).
 
    It embeds the Node generator and installs `tailwindcss` and `@tailwindcss/oxide` of the version in
@@ -226,7 +226,8 @@ disagreements.
    `cargo tw init`, `manifest` and `check` fail when Tailwind's sources cover a manifest or a
    config (another project's too), and print the lines for your layout. Where the import has no
    `source(…)`, Tailwind also scans the directory it is run in, which the tool can't know: it
-   assumes the config's or the stylesheet's directory.
+   assumes the config's or the stylesheet's directory, so a line it asks for can be broader than
+   your build needs (it is harmless then).
 3. In the workspace root, `cargo tw init` finds the stylesheet that imports Tailwind, writes
    `tailwind-typed.json` and generates the manifest. A full config (paths are relative to the
    config's directory):
@@ -266,11 +267,12 @@ disagreements.
    `tailwind-typed` in `Cargo.lock` are different releases. `cargo tw manifest --report` lists legacy elements that Tailwind already
    styles. The legacy CSS must exist first, so if it's a build output, run the check after the build
    (a missing legacy file doesn't make the macro report the manifest stale).
-5. Depend on `tailwind-typed`: `cargo add tailwind-typed@0.1` (with `--features dioxus` for
+5. Depend on `tailwind-typed`: `cargo add tailwind-typed@0.2` (with `--features dioxus` for
    `class: tw!(…)` in rsx). The macro checks a crate against the manifest of its project: the
    nearest `tailwind-typed.json` (or `tw-manifest.json`) in the crate's directory or its parents
-   decides which, unless `$TAILWIND_TYPED_MANIFEST` names a manifest (relative to the crate). Cargo
-   rebuilds the crates that use `tw!` when the manifest changes.
+   decides which (a link can name several, see below), unless `$TAILWIND_TYPED_MANIFEST` names a
+   manifest (relative to the crate). Cargo rebuilds the crates that use `tw!` when the manifest
+   changes.
 
 ## Several apps in one workspace
 
@@ -291,7 +293,7 @@ and a class that exists only in the shop's theme is an error there and in `admin
 `shop`. Without a stylesheet that the apps share, the root's `input` can be the stylesheet of the
 app with the smallest theme. `cargo tw` treats a directory with its own `tailwind-typed.json` as a
 separate project: run it in the root for the shared crates and in each app directory for that app,
-or `cargo tw check --all` once for every project in the Cargo workspace.
+or with `--all` once for every project in the Cargo workspace (`cargo tw check --all`).
 
 Apps whose Tailwind scans a directory above them (`@source "../.."`) read each other's manifests
 and configs: exclude them all with one pattern per file name, in the shared stylesheet or in each
@@ -312,10 +314,34 @@ or anywhere under `crates/pages`) covers these crates too: links are looked for 
 workspace. Cargo rebuilds a crate when its link changes, but can't see a new one: after adding a
 link, `cargo clean -p <crate>` or edit a source file.
 
-A link is only right for a crate that no other app compiles. `cargo tw check` warns when an app of
-another project depends on a crate that this project checks (through path dependencies, optional
-ones included): that app's CSS may lack a class the crate was allowed to use. Check such a crate
-against what the apps share instead, with a link to the root project (`{ "project": "../.." }`).
+A crate that several apps compile, but not all, is checked against each of them: the link takes a
+list.
+
+```
+crates/pages/login/tailwind-typed.json   { "project": ["../../apps/shop", "../../apps/admin"] }
+```
+
+`login` can use what both themes have. A class that one of them lacks is an error that names it:
+
+```
+error: unknown utility `animate-marquee`: Tailwind 4.1.5 generates nothing for it (in the project of ../../apps/admin/tailwind-typed.json)
+```
+
+`cargo tw` run inside such a crate runs for each of its projects. What can differ between projects
+is taken from the first in the list: the order `cargo tw fmt` sorts the crate's classes in (a theme's
+breakpoints change it), and the conflict keys (which classes set the same properties; they differ
+between projects that pin different Tailwind versions or redefine a utility).
+
+`cargo tw check` fails when an app compiles a crate that isn't checked against the app's project
+(through path dependencies, optional ones included), and prints the link that fixes it:
+
+```
+error: `login` is checked against crates/apps/shop/tailwind-typed.json only, but `admin` (CSS from crates/apps/admin/tailwind.css) compiles it too, and that CSS may lack a class the crate uses. Check the crate against each: put {"project":["../../apps/shop","../../apps/admin"]} in crates/pages/login/tailwind-typed.json
+```
+
+A crate of a project whose directory is above the app's (the shared root) is fine: its classes are
+what every app has. A binary without CSS of its own (a server that renders the shop's pages) belongs
+to the app whose CSS it ships: link its directory to that project, as for a crate.
 
 ## `cargo tw`
 
@@ -328,8 +354,12 @@ against what the apps share instead, with a link to the root project (`{ "projec
 | `cargo tw lint` | list rsx `class:` strings nothing checks (also in `if`/`match` branches), and `unchecked(…)` uses; fails on the former |
 | `cargo tw migrate [--check]` | wrap the `class:` strings that pass the check in `tw!` |
 | `cargo tw dead` | list legacy CSS classes no source file spells out |
-| `cargo tw check [--all]` | `manifest --check`, `fmt --check`, `inline --check` (if configured), `lint` (if enabled), and that `cargo-tw` matches the `tailwind-typed` in `Cargo.lock`; `--all` does it for every project in the Cargo workspace |
+| `cargo tw check` | `manifest --check`, `fmt --check`, `inline --check` (if configured), `lint` (if enabled), that `cargo-tw` matches the `tailwind-typed` in `Cargo.lock`, and that no app compiles a crate checked against other projects only |
 | `cargo tw install` | install the generator for the configured Tailwind into the user cache (for CI images) |
+
+Every command but `init` takes `--all`: it runs for every project in the Cargo workspace, each
+under its config's path (`cargo tw fmt --all`, `cargo tw manifest --all`). A crate that belongs to
+several projects is then covered once per project.
 
 `cargo tw --help` and `--version` work anywhere. An unknown flag, a flag the command doesn't take
 or a stray argument is an error (exit code 2) and nothing is written, so a typo like `--chekc`
@@ -366,7 +396,8 @@ string literals in `tw_fmt!` argument branches count as class literals.
   (`else { props.class.as_str() }`) is left alone too. So are the `class:` attributes of an element
   that has several, which rsx only merges as plain strings: combine them in one `tw_fmt!`.
   Run `cargo tw fmt` afterwards to sort them. It doesn't edit `Cargo.toml`: it lists the crates
-  that now use `tw!` and don't depend on `tailwind-typed` yet. A plain string is also what makes
+  that use `tw!` and don't depend on `tailwind-typed` yet (`migrate --check` lists them too). In a
+  crate of several projects, a string is wrapped only if it passes in each. A plain string is also what makes
   Tailwind emit a class, so where the manifest has emission hazards, the strings that are the only
   plain spelling of such a class are left alone too: wrapped, the next manifest would report the
   `tw!` use as the first to emit it. Fix the legacy rule or allow the class, then migrate again.

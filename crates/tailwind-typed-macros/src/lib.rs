@@ -4,14 +4,14 @@ use proc_macro::TokenStream;
 
 use proc_macro2::Span;
 use quote::{format_ident, quote, quote_spanned, ToTokens};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use syn::punctuated::Punctuated;
 use syn::{Expr, LitStr, Token};
 use tailwind_typed_core::format::parse_format;
-use tailwind_typed_core::{check_classes, conflict_reason, ClassKey, Diagnostic, Manifest, MANIFEST_FILE};
+use tailwind_typed_core::{check_classes_in, conflict_reason, Checked, ClassKey, Diagnostic, Manifest, MANIFEST_FILE};
 
 const MANIFEST_ENV: &str = "TAILWIND_TYPED_MANIFEST";
 
@@ -50,7 +50,7 @@ fn tw_literal(stream: syn::parse::ParseStream) -> syn::Result<LitStr> {
 
 /// The `Tw` expression for a `tw!`/`#[tw]` literal: `Tw::__new("classes", &[keys])`,
 /// or, with `{CONST}` placeholders, consts that join the parts at compile time.
-fn tw_value(m: &Manifest, lit: &LitStr) -> Result<proc_macro2::TokenStream, proc_macro2::TokenStream> {
+fn tw_value(m: &Loaded, lit: &LitStr) -> Result<proc_macro2::TokenStream, proc_macro2::TokenStream> {
     let value = lit.value();
     let parsed = parse_format(&value).map_err(|d| report(lit, &value, &d))?;
     let keys = check_literal(m, lit, &value, &parsed.checked)?;
@@ -355,7 +355,7 @@ fn bare_const(e: &Expr) -> bool {
 /// const paths. String literals are checked and replaced by their `Tw`. Errors
 /// go to `errors`, reported at the literal, or at `inline_in` for an
 /// expression written inside the format string.
-fn tails(m: &Manifest, e: &mut Expr, errors: &mut proc_macro2::TokenStream, inline_in: Option<&LitStr>) -> Vec<Tail> {
+fn tails(m: &Loaded, e: &mut Expr, errors: &mut proc_macro2::TokenStream, inline_in: Option<&LitStr>) -> Vec<Tail> {
     let mut out = Vec::new();
     tailwind_typed_core::tails::visit(e, &mut |e| match e {
         Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => {
@@ -369,7 +369,7 @@ fn tails(m: &Manifest, e: &mut Expr, errors: &mut proc_macro2::TokenStream, inli
                     message: "a class list in a tw_fmt! argument takes no placeholders; use tw! with consts".into(),
                 }],
                 Ok(_) => {
-                    let c = check_classes(m, &value);
+                    let c = m.check(&value);
                     if c.diagnostics.is_empty() {
                         let classes = collapse(&value);
                         let k = key_slice(&c.keys);
@@ -387,7 +387,7 @@ fn tails(m: &Manifest, e: &mut Expr, errors: &mut proc_macro2::TokenStream, inli
             if let Ok(s) = mac.mac.parse_body_with(tw_literal) {
                 let value = s.value();
                 if parse_format(&value).is_ok_and(|f| f.placeholders.is_empty()) {
-                    let c = check_classes(m, &value);
+                    let c = m.check(&value);
                     if c.diagnostics.is_empty() {
                         out.push(Tail::Lit(s, c.keys));
                     }
@@ -695,12 +695,12 @@ fn variant_impls(
 /// Checks `checked` (byte-aligned with `value`): the accepted classes' conflict
 /// keys, or the errors.
 fn check_literal(
-    m: &Manifest,
+    m: &Loaded,
     lit: &LitStr,
     value: &str,
     checked: &str,
 ) -> Result<Vec<ClassKey>, proc_macro2::TokenStream> {
-    let c = check_classes(m, checked);
+    let c = m.check(checked);
     if c.diagnostics.is_empty() {
         Ok(c.keys)
     } else {
@@ -708,27 +708,34 @@ fn check_literal(
     }
 }
 
-/// An item that makes cargo rebuild the crate when the manifest, one of its
-/// inputs or the link to its project changes, emitted once per crate (it costs compile time: rustc reads
+/// An item that makes cargo rebuild the crate when a manifest, one of its
+/// inputs or the link to the projects changes, emitted once per crate (it costs compile time: rustc reads
 /// the files). include_bytes! in an unused fn: cargo tracks the file, but a
 /// non-generic fn body isn't encoded in the rlib and is never linked, so the
 /// bytes reach neither the rlib nor the binary. (A `const _` put them into
 /// rlib metadata.)
 fn track_manifest(m: &Loaded) -> proc_macro2::TokenStream {
-    static TRACKED: Mutex<Option<HashSet<(String, PathBuf)>>> = Mutex::new(None);
+    /// A crate and its manifests.
+    type Tracked = (String, Vec<PathBuf>);
+    static TRACKED: Mutex<Option<HashSet<Tracked>>> = Mutex::new(None);
     let krate = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default()
         + &std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
+    let manifests: Vec<PathBuf> = m.projects.iter().map(|p| p.path.clone()).collect();
     let mut tracked = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
-    if !tracked.get_or_insert_with(HashSet::new).insert((krate, m.path.clone())) {
+    if !tracked.get_or_insert_with(HashSet::new).insert((krate, manifests)) {
         return quote!();
     }
-    let dir = m.path.parent().map(PathBuf::from).unwrap_or_default();
-    // Inputs that don't exist (a legacy stylesheet not built yet) can't be included.
-    // The link decides which manifest it is: a change to it is one too.
-    let paths = std::iter::once(m.path.clone())
-        .chain(m.link.clone())
-        .chain(m.input_paths().map(|rel| dir.join(rel)).filter(|p| p.is_file()))
-        .map(|p| p.to_string_lossy().into_owned());
+    // The link decides which manifests they are: a change to it is one too.
+    let mut paths: Vec<PathBuf> = m.projects.first().and_then(|p| p.link.clone()).into_iter().collect();
+    for p in &m.projects {
+        let dir = p.path.parent().map(PathBuf::from).unwrap_or_default();
+        paths.push(p.path.clone());
+        // Inputs that don't exist (a legacy stylesheet not built yet) can't be included.
+        paths.extend(p.manifest.input_paths().map(|rel| dir.join(rel)).filter(|p| p.is_file()));
+    }
+    paths.sort();
+    paths.dedup();
+    let paths = paths.iter().map(|p| p.to_string_lossy().into_owned());
     quote! {
         #[allow(dead_code)]
         fn __tailwind_typed_manifest() {
@@ -766,24 +773,32 @@ fn report_inline(lit: &LitStr, value: &str, d: &Diagnostic, inline_in: Option<&L
     }
 }
 
-/// The manifest and where it was read from.
+/// The manifests a crate is checked against: one per project it belongs to.
 struct Loaded {
+    projects: Vec<LoadedProject>,
+}
+
+/// A project's manifest and where it was read from.
+struct LoadedProject {
     path: PathBuf,
-    /// The `tailwind-typed.json` that links the crate to the manifest's project, if one does.
+    /// The `tailwind-typed.json` that links the crate to the project, if one does.
     link: Option<PathBuf>,
+    /// What messages call the project: its config (or manifest), seen from the crate.
+    name: String,
     manifest: Arc<Manifest>,
 }
 
-impl std::ops::Deref for Loaded {
-    type Target = Manifest;
-    fn deref(&self) -> &Manifest {
-        &self.manifest
+impl Loaded {
+    /// Checks a class list against every project: it must pass in each.
+    fn check(&self, classes: &str) -> Checked {
+        let projects: Vec<(&str, &Manifest)> = self.projects.iter().map(|p| (p.name.as_str(), &*p.manifest)).collect();
+        check_classes_in(&projects, classes)
     }
 }
 
-/// The manifest, parsed once per compiler process and re-read if it changed.
+/// The manifests, each parsed once per compiler process and re-read if it changed.
 /// `Err` holds the compile error to emit, which is empty when this crate was
-/// already told that the manifest can't be loaded.
+/// already told that a manifest can't be loaded.
 /// A manifest whose inputs changed since it was generated is an error: its
 /// answers may be wrong. In a compiler run it is reported once per crate (at
 /// the first call), and later calls check against it, so a crate doesn't get
@@ -792,11 +807,10 @@ impl std::ops::Deref for Loaded {
 /// reports it, or the error would vanish while the manifest is still stale.
 /// Errors are reported at `at`.
 fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream> {
-    /// The manifest, where and when it was read, and its inputs' mtimes when
+    /// A manifest, when it was read, and its inputs' mtimes when
     /// they were last hashed (a long-lived rust-analyzer process sees input
     /// edits without the manifest changing).
     struct Cached {
-        path: PathBuf,
         mtime: SystemTime,
         manifest: Arc<Manifest>,
         inputs: Vec<Option<SystemTime>>,
@@ -804,26 +818,30 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
         /// The crates already told that `stale` is non-empty.
         stale_reported: HashSet<String>,
     }
-    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+    // By manifest path.
+    static CACHE: Mutex<Option<HashMap<PathBuf, Cached>>> = Mutex::new(None);
     let mtime = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified());
-    let load = || -> Result<Loaded, String> {
-        let (path, link) = find_manifest()?;
+    let load_one = |found: Found| -> Result<LoadedProject, String> {
+        let Found { path, link, name } = found;
         let modified = mtime(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let dir = path.parent().map(PathBuf::from).unwrap_or_default();
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if !cache.as_ref().is_some_and(|c| c.path == path && c.mtime == modified) {
+        let cache = cache.get_or_insert_with(HashMap::new);
+        if !cache.get(&path).is_some_and(|c| c.mtime == modified) {
             let json = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let manifest = Arc::new(Manifest::from_json(&json).map_err(|e| format!("{}: {e}", path.display()))?);
-            *cache = Some(Cached {
-                path: path.clone(),
-                mtime: modified,
-                manifest,
-                inputs: Vec::new(),
-                stale: Vec::new(),
-                stale_reported: HashSet::new(),
-            });
+            cache.insert(
+                path.clone(),
+                Cached {
+                    mtime: modified,
+                    manifest,
+                    inputs: Vec::new(),
+                    stale: Vec::new(),
+                    stale_reported: HashSet::new(),
+                },
+            );
         }
-        let c = cache.as_mut().expect("just filled");
+        let c = cache.get_mut(&path).expect("just filled");
         let inputs: Vec<Option<SystemTime>> = c.manifest.input_paths().map(|rel| mtime(&dir.join(rel)).ok()).collect();
         if inputs != c.inputs {
             c.stale = c.manifest.stale_inputs(&dir).into_iter().map(str::to_string).collect();
@@ -840,7 +858,22 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
                 c.stale.join(", ")
             ));
         }
-        Ok(Loaded { path, link, manifest: c.manifest.clone() })
+        Ok(LoadedProject { path, link, name, manifest: c.manifest.clone() })
+    };
+    let load = || -> Result<Loaded, String> {
+        // Every project's error at once: only a crate's first is shown.
+        let (mut projects, mut errors) = (Vec::new(), Vec::new());
+        for found in find_manifests()? {
+            match load_one(found) {
+                Ok(project) => projects.push(project),
+                Err(e) => errors.push(e),
+            }
+        }
+        if errors.is_empty() {
+            Ok(Loaded { projects })
+        } else {
+            Err(errors.join("\n"))
+        }
     };
     load().map_err(|e| {
         // A missing or unreadable manifest fails every call the same way: in
@@ -869,32 +902,50 @@ fn one_compile_per_process() -> bool {
     })
 }
 
-/// The manifest to check against, and the link that led to it (if one did):
-/// `$TAILWIND_TYPED_MANIFEST` (relative to the crate being compiled), else the
-/// manifest of the crate's project, which the nearest `tailwind-typed.json` or
-/// `tw-manifest.json` in the crate's directory or its parents decides.
-fn find_manifest() -> Result<(PathBuf, Option<PathBuf>), String> {
+/// A manifest to check against.
+struct Found {
+    path: PathBuf,
+    /// The link that led to it, if one did.
+    link: Option<PathBuf>,
+    /// See [`LoadedProject::name`].
+    name: String,
+}
+
+/// The manifests to check against: `$TAILWIND_TYPED_MANIFEST` (relative to
+/// the crate being compiled), else the manifest of each of the crate's
+/// projects, which the nearest `tailwind-typed.json` or `tw-manifest.json` in
+/// the crate's directory or its parents decides.
+fn find_manifests() -> Result<Vec<Found>, String> {
     let crate_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|_| "CARGO_MANIFEST_DIR is not set")?);
+    // Seen from the crate: absolute paths make a message hard to read.
+    let rel = |p: &Path| tailwind_typed_core::project::relative(&crate_dir, p).display().to_string();
     if let Ok(p) = std::env::var(MANIFEST_ENV) {
-        let p = crate_dir.join(p);
-        return if p.is_file() { Ok((p, None)) } else { Err(format!("{MANIFEST_ENV}={} does not exist", p.display())) };
+        let path = crate_dir.join(&p);
+        return if path.is_file() {
+            Ok(vec![Found { path, link: None, name: p }])
+        } else {
+            Err(format!("{MANIFEST_ENV}={} does not exist", path.display()))
+        };
     }
-    match tailwind_typed_core::project::project_of(&crate_dir)? {
-        Some(p) if p.manifest.is_file() => Ok((p.manifest, p.link)),
-        Some(p) => {
-            // Seen from the crate: absolute paths make the message hard to read.
-            let rel = |p: &Path| tailwind_typed_core::project::relative(&crate_dir, p).display().to_string();
-            let config = p.config.expect("a manifest found without a config exists");
-            let linked = p.link.map(|l| format!(" (linked by {})", rel(&l))).unwrap_or_default();
-            Err(format!(
-                "this crate's project, {}{linked}, has no manifest yet; run `cargo tw manifest` in its directory",
-                rel(&config)
-            ))
-        }
-        None => Err(format!(
+    let projects = tailwind_typed_core::project::projects_of(&crate_dir)?;
+    if projects.is_empty() {
+        return Err(format!(
             "no {MANIFEST_FILE} found in {} or its parents; run `cargo tw init` in your project root to set up \
              tailwind-typed (or `cargo tw manifest` if tailwind-typed.json exists), or set {MANIFEST_ENV}",
             crate_dir.display()
-        )),
+        ));
     }
+    projects
+        .into_iter()
+        .map(|p| {
+            let name = rel(p.config.as_ref().unwrap_or(&p.manifest));
+            if p.manifest.is_file() {
+                return Ok(Found { path: p.manifest, link: p.link, name });
+            }
+            let linked = p.link.map(|l| format!(" (linked by {})", rel(&l))).unwrap_or_default();
+            Err(format!(
+                "this crate's project, {name}{linked}, has no manifest yet; run `cargo tw manifest` in its directory"
+            ))
+        })
+        .collect()
 }
