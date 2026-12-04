@@ -292,7 +292,7 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     let track = track_manifest(&manifest);
     let span = lit.span();
     let (let_vars, let_exprs): (Vec<_>, Vec<_>) = lets.into_iter().unzip();
-    let checks = conflict_checks(&parts, &literal, span);
+    let (check_items, checks) = conflict_checks(&parts, &literal, span);
     // The string: literal pieces and parts, in order. Braces stay as written
     // (`{{` too), so the classes are the ones Tailwind finds in the source.
     let (first, rest) = parsed.pieces.split_first().expect("one more piece than placeholders");
@@ -309,6 +309,7 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     // Release builds only join: the runtime check and its tables are debug-only.
     quote_spanned!(span=> {
         #track
+        #check_items
         #(let #let_vars = &(#let_exprs);)*
         #checks
         let __tw_pieces: &[&str] = &[#first #(, &*#strs.0, #rest)*];
@@ -502,9 +503,17 @@ enum Where {
 /// (`&[&[Key]]`: one per value); one check per pair reports the first conflict.
 /// Binds `__tw_s{src}` to each source's `(classes, keys)`, read once even
 /// when placeholders repeat it (`{0} … {0}`).
-fn conflict_checks(parts: &[Part], literal: &[ClassKey], span: Span) -> proc_macro2::TokenStream {
+///
+/// Returns the items and the statements apart: the items go before the
+/// expansion's first `let` (`clippy::items_after_statements` at every call
+/// otherwise), the statements after the `let`s they read.
+fn conflict_checks(
+    parts: &[Part],
+    literal: &[ClassKey],
+    span: Span,
+) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     if parts.is_empty() {
-        return quote!();
+        return (quote!(), quote!());
     }
     let p = quote!(::tailwind_typed::__private);
     let [in_item, in_block, in_fn] = check_buckets(parts, literal, span);
@@ -520,16 +529,21 @@ fn conflict_checks(parts: &[Part], literal: &[ClassKey], span: Span) -> proc_mac
     let strs = sources.iter().map(|s| source_part(s.src));
     // Also enforces `TwClasses` on every part, and reads each source's classes
     // (inside, where the bound holds, so a wrong type is one error, not two).
-    quote_spanned!(span=>
+    // One argument per source is more than `clippy::too_many_arguments` takes
+    // from the eighth on: a limit for functions that people call.
+    let items = quote_spanned!(span=>
         #item
-        #block
-        #[allow(non_snake_case)]
+        #[allow(non_snake_case, clippy::too_many_arguments)]
         fn __tw_check<'a, #(#tys: ?Sized + #p::TwClasses),*>(#(#args: &'a #tys),*) -> [(#p::Cow<'a, str>, #p::Cow<'a, [#p::Key]>); #m] {
             #(const { #in_fn };)*
             [#(#p::part(#args)),*]
         }
+    );
+    let statements = quote_spanned!(span=>
+        #block
         let [#(#strs),*] = __tw_check(#(#vars),*);
-    )
+    );
+    (items, statements)
 }
 
 /// The variable holding a source's `(classes, keys)` in a `tw_fmt!` expansion.
