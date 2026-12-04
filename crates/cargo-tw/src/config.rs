@@ -56,8 +56,9 @@ impl Config {
         })
     }
 
-    /// The project's manifest, if it exists; an error if it is stale (as
-    /// `tw!` would report).
+    /// The project's manifest, if it exists; an error if it is stale: a
+    /// source changed (which `tw!` reports too) or a legacy stylesheet did
+    /// (which only `cargo tw` checks).
     pub fn load_manifest(&self) -> Result<Option<Manifest>, String> {
         let path = &self.manifest;
         let Ok(json) = std::fs::read_to_string(path) else { return Ok(None) };

@@ -59,7 +59,10 @@ pub struct Manifest {
     pub inputs: BTreeMap<String, String>,
     /// Legacy stylesheets the manifest was generated from, relative to the
     /// manifest, each with the hash of what the manifest takes from it
-    /// ([`Manifest::legacy_digest`]): other changes to them don't make it stale.
+    /// ([`Manifest::legacy_digest`]): other changes to them don't make it
+    /// stale. One that the generator couldn't read that way has `bytes:` and
+    /// its [`content_hash`]. (A legacy stylesheet that Tailwind's input
+    /// imports too is in `inputs`.)
     #[serde(default)]
     pub legacy: BTreeMap<String, String>,
     /// The classes in the legacy stylesheets that Tailwind has too.
@@ -260,7 +263,9 @@ impl Manifest {
     /// output of a build script that has yet to run when a crate is compiled,
     /// and is then missing or the one of an earlier build, so only
     /// `cargo tw` says whether the manifest is the one for them
-    /// ([`Manifest::stale_inputs`]).
+    /// ([`Manifest::stale_inputs`]). (One that is in `inputs` is a source:
+    /// Tailwind's input imports it too, or the manifest is of a generator
+    /// before 0.2.2.)
     pub fn stale_sources(&self, dir: &std::path::Path) -> Vec<&str> {
         let config = self.config.iter().filter(|c| {
             let Ok(text) = std::fs::read_to_string(dir.join(&c.path)) else { return false };
@@ -281,7 +286,10 @@ impl Manifest {
     /// that doesn't exist yet.
     pub fn stale_inputs(&self, dir: &std::path::Path) -> Vec<&str> {
         let legacy = self.legacy.iter().filter(|(rel, digest)| {
-            std::fs::read(dir.join(rel)).is_ok_and(|b| self.legacy_digest(&b).as_ref() != Some(*digest))
+            std::fs::read(dir.join(rel)).is_ok_and(|b| match digest.strip_prefix("bytes:") {
+                Some(hash) => content_hash(&b) != hash,
+                None => self.legacy_digest(&b).as_ref() != Some(*digest),
+            })
         });
         let mut stale = self.stale_sources(dir);
         stale.extend(legacy.map(|(rel, _)| rel.as_str()));

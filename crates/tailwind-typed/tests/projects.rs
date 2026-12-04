@@ -9,6 +9,12 @@ use std::process::Command;
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 /// A workspace of crates, each with `src/lib.rs`.
+///
+/// The workspaces share a target directory, where crates of the same name
+/// and place in two workspaces are one crate to cargo: each would find the
+/// other's build in place of its own, and take a changed file for one that
+/// is compiled already. So a crate whose build a test follows has a name no
+/// other test uses.
 struct Workspace {
     root: PathBuf,
 }
@@ -210,35 +216,35 @@ fn a_link_names_the_projects_of_a_crate() {
     ws.check_again("shared", &[]).fails_with(&["/tailwind-typed.json: \"project\" names", "which does not exist"]);
 }
 
-/// Cargo compiles the crate again when the manifest or what it was generated
-/// from changes, and a manifest that no longer goes with its inputs is an error.
+/// Cargo compiles the crate again when the manifest or one of its sources
+/// changes, and a manifest that no longer goes with its sources is an error.
 #[test]
 fn a_build_follows_the_manifest_and_its_inputs() {
-    let ws = Workspace::new("follows", &["app"]);
-    ws.project("app");
-    ws.check("app", GOOD).ok();
+    let ws = Workspace::new("follows", &["shop"]);
+    ws.project("shop");
+    ws.check("shop", GOOD).ok();
 
     // The manifest changed: `flex` is now a collision.
-    ws.change_manifest("app", |m| m["collisions"]["flex"] = "legacy `.flex` also sets `gap: 1rem`".into());
-    ws.check_again("app", &[])
+    ws.change_manifest("shop", |m| m["collisions"]["flex"] = "legacy `.flex` also sets `gap: 1rem`".into());
+    ws.check_again("shop", &[])
         .fails_with(&["`flex` collides with a legacy class: legacy `.flex` also sets `gap: 1rem`"]);
-    ws.project("app");
-    ws.check_again("app", &[]).ok();
+    ws.project("shop");
+    ws.check_again("shop", &[]).ok();
 
     // The stylesheet changed since the manifest was generated: once per crate.
-    let css = std::fs::read_to_string(ws.root.join("app/tailwind.css")).unwrap();
-    ws.write("app/tailwind.css", &format!("{css}\n@theme {{ --color-brand: #123456; }}\n"));
-    let stale = ws.check("app", &format!("{GOOD}pub const B: Tw = tw!(\"p-2\");\n"));
+    let css = std::fs::read_to_string(ws.root.join("shop/tailwind.css")).unwrap();
+    ws.write("shop/tailwind.css", &format!("{css}\n@theme {{ --color-brand: #123456; }}\n"));
+    let stale = ws.check("shop", &format!("{GOOD}pub const B: Tw = tw!(\"p-2\");\n"));
     stale.fails_with(&[
         "tw-manifest.json is stale: tailwind.css changed since it was generated; regenerate it with `cargo tw manifest`",
     ]);
     assert_eq!(stale.stderr.matches("is stale").count(), 1, "{}", stale.stderr);
-    ws.write("app/tailwind.css", &css);
-    ws.check_again("app", &[]).ok();
+    ws.write("shop/tailwind.css", &css);
+    ws.check_again("shop", &[]).ok();
 
     // So did the config, in a field the manifest is derived from.
-    ws.write("app/tailwind-typed.json", "{ \"tailwind_version\": \"4.1.5\", \"input\": \"tailwind.css\" }\n");
-    ws.check_again("app", &[]).fails_with(&["tw-manifest.json is stale: tailwind-typed.json changed"]);
+    ws.write("shop/tailwind-typed.json", "{ \"tailwind_version\": \"4.1.5\", \"input\": \"tailwind.css\" }\n");
+    ws.check_again("shop", &[]).fails_with(&["tw-manifest.json is stale: tailwind-typed.json changed"]);
 }
 
 /// A legacy stylesheet may be what a build script writes, in a crate that
@@ -248,9 +254,6 @@ fn a_build_follows_the_manifest_and_its_inputs() {
 /// check` does), and cargo doesn't compile the crate again when it changes.
 #[test]
 fn a_build_does_not_follow_a_legacy_stylesheet() {
-    // A crate name of its own: the tests share a target directory, where a
-    // crate of the same name in another workspace is the same crate to cargo,
-    // so that each would find the other's build in place of its own.
     let ws = Workspace::new("legacy", &["site"]);
     ws.project("site");
     // Not the one the manifest was generated from: Tailwind has `flex` too.

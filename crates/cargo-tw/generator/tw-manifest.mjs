@@ -759,20 +759,25 @@ const legacy = {}
   const shared = new Set(sharedClasses)
   const allNames = config.allow_legacy_classes != null && config.allow_legacy_classes !== false
   const seen = new Set()
+  // Where a stylesheet can't be read as PostCSS read it, only its bytes can
+  // tell a change. It stays a legacy stylesheet: `inputs` is what the macro
+  // checks and cargo follows, and such a stylesheet may be a build output
+  // that isn't the current one when a crate is compiled.
+  const byBytes = (file) => 'bytes:' + contentHash(fs.readFileSync(file))
+  const hashed = []
   for (const file of legacyFiles) {
     // Read first: a stylesheet that is skipped has shared classes too.
     const facts = legacyFacts(fs.readFileSync(file), (n) => shared.has(n) && !!seen.add(n), (n) => allNames || mayBeClass(n))
     // A stylesheet Tailwind reads too is an input: its bytes count.
     if (!tracked(file) || inputs.has(file)) continue
-    if (facts === null) inputs.add(file)
-    else legacy[relToManifest(file)] = contentHash(facts)
+    hashed.push(file)
+    legacy[relToManifest(file)] = facts === null ? byBytes(file) : contentHash(facts)
   }
   // Every shared class that is written without escapes must have been seen
-  // in a rule's selectors. Otherwise the stylesheets aren't read as PostCSS
-  // read them, and only their bytes can tell a change.
+  // in a rule's selectors, or none of the stylesheets is read as PostCSS
+  // read them.
   if (sharedClasses.some((c) => /^-?[A-Za-z_][\w-]*$/.test(c) && !seen.has(c))) {
-    for (const file of legacyFiles) if (tracked(file)) inputs.add(file)
-    for (const file of Object.keys(legacy)) delete legacy[file]
+    for (const file of hashed) legacy[relToManifest(file)] = byBytes(file)
   }
 }
 
@@ -807,7 +812,8 @@ const manifest = {
   // The macro reports a stale manifest when one of them (or a config field above) changed.
   inputs: Object.fromEntries([...inputs].map((f) => [relToManifest(f), contentHash(fs.readFileSync(f))])
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
-  // Legacy stylesheets (relative to the manifest) → hash of what the manifest takes from them (section 5).
+  // Legacy stylesheets (relative to the manifest) → hash of what the manifest takes from them (section 5),
+  // or `bytes:` and the hash of their content. Only `cargo tw` checks them.
   legacy,
 }
 const out = stringify(manifest)

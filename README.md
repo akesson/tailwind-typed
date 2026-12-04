@@ -190,7 +190,8 @@ compiled before the script has run. The stylesheet it would find is then the one
 build (of another branch, or from a CI cache), which a macro can't tell from one that was edited
 after the manifest was generated. So an edit to a legacy stylesheet neither fails a build nor
 rebuilds a crate: run `cargo tw check` before a commit and in CI, after the build that writes the
-stylesheet.
+stylesheet. (A legacy stylesheet that Tailwind's input imports as well is an input like the others:
+its bytes change what Tailwind generates.)
 
 For `cargo tw`, a legacy stylesheet is hashed by what the manifest takes from it, not by its
 bytes, so most edits to it leave the manifest fresh:
@@ -207,8 +208,10 @@ custom properties are read with `var()`, and the names of the classes Tailwind c
 `allow_legacy_classes`, any new class does). A comment or a run of whitespace reads as one space,
 and as none around a rule, so a dev build of the stylesheet with a source map and a release build
 without one are the same. A minified build is not: `display:flex` is not `display: flex`. A
-stylesheet that Tailwind's input imports as well, or one with an unclosed block or string, is
-hashed by its bytes.
+stylesheet the generator can't read this way is hashed by its bytes, so that every edit to it makes
+the manifest stale: one with an unquoted `url(…)` that has a quote or a parenthesis in it, or with
+rules nested deeper than 64. A class Tailwind has too that is written with an escape (`.fl\65x`)
+does that to every legacy stylesheet.
 
 `tests/exact.rs` compares the macro's answers against real Tailwind for 21,408 utilities (the class
 strings of a real app, anonymized, plus every root × value shape, including roots new in 4.3) and

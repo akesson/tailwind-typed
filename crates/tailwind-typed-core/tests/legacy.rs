@@ -71,6 +71,29 @@ fn a_legacy_stylesheet_is_tracked_by_what_the_manifest_takes_from_it() {
     assert!(stale_after("unclosed", |css| css + ".sidebar { color: red\n"));
 }
 
+/// A legacy stylesheet that the generator couldn't read as PostCSS did is in
+/// the manifest by its bytes: every edit to it makes the manifest stale, and
+/// still to `cargo tw` alone.
+#[test]
+fn a_legacy_stylesheet_can_be_hashed_by_its_bytes() {
+    let dir = std::env::temp_dir().join(format!("tw-legacy-{}-bytes", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let css = std::fs::read_to_string(format!("{FIXTURE}/legacy.css")).unwrap();
+    std::fs::write(dir.join("legacy.css"), &css).unwrap();
+    let fixture = std::fs::read_to_string(format!("{FIXTURE}/tw-manifest.json")).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&fixture).unwrap();
+    json["legacy"]["legacy.css"] = format!("bytes:{}", tailwind_typed_core::content_hash(css.as_bytes())).into();
+    let m = Manifest::from_json(&json.to_string()).unwrap();
+    assert_eq!(m.stale_inputs(&dir), Vec::<&str>::new());
+
+    // An edit that the manifest takes nothing from.
+    std::fs::write(dir.join("legacy.css"), format!("{css}/* built */\n")).unwrap();
+    assert_eq!(m.stale_inputs(&dir), ["legacy.css"]);
+    assert_eq!(m.stale_sources(&dir), Vec::<&str>::new());
+    assert!(m.source_paths().all(|p| p != "legacy.css"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// With legacy classes allowed in `tw!`, their names are in the manifest:
 /// a new one is a change.
 #[test]
