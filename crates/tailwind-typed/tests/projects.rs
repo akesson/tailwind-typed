@@ -271,3 +271,35 @@ fn a_build_does_not_follow_a_legacy_stylesheet() {
     ws.write("site/tailwind.css", &source);
     assert!(!ws.is_fresh("site"));
 }
+
+/// The legacy stylesheet may be written by a build that needs a `tw!` crate
+/// compiled. A class of that crate which collides with a rule that was just
+/// deleted then can't compile, so the stylesheet without the rule is never
+/// written and the manifest keeps the collision. `$TAILWIND_TYPED_SKIP_COLLISIONS`
+/// is the way out: collisions aren't errors in that one build.
+#[test]
+fn a_build_can_skip_the_legacy_collisions() {
+    const SKIP: &str = "TAILWIND_TYPED_SKIP_COLLISIONS";
+    let ws = Workspace::new("collisions", &["kiosk"]);
+    ws.project("kiosk");
+    let lib = "use tailwind_typed::{tw, tw_fmt, Tw, TwString, TwVariant};\n\
+               pub const A: Tw = tw!(\"font-medium\");\n\
+               #[derive(TwVariant)]\npub enum Size {\n    #[tw(\"h-1\")]\n    Small,\n}\n\
+               pub fn f(a: Tw) -> TwString {\n    tw_fmt!(\"whitespace-pre {a}\")\n}\n";
+    let collisions = [
+        "`font-medium` collides with a legacy class",
+        "`h-1` collides with a legacy class",
+        "`whitespace-pre` collides with a legacy class",
+    ];
+    ws.check("kiosk", lib).fails_with(&collisions);
+    ws.check_again("kiosk", &[(SKIP, "0")]).fails_with(&collisions);
+    ws.check_again("kiosk", &[(SKIP, "1")]).ok();
+    // Cargo follows the variable: the build after it reports them again.
+    ws.check_again("kiosk", &[]).fails_with(&collisions);
+
+    // Only the collisions are skipped.
+    ws.write("kiosk/src/lib.rs", &lib.replace("h-1", "h-1 flx"));
+    let typo = ws.check_again("kiosk", &[(SKIP, "1")]);
+    typo.fails_with(&["unknown utility `flx`"]);
+    assert!(!typo.stderr.contains("collides"), "{}", typo.stderr);
+}

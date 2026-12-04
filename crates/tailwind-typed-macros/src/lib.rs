@@ -14,6 +14,11 @@ use tailwind_typed_core::format::parse_format;
 use tailwind_typed_core::{check_classes_in, conflict_reason, Checked, ClassKey, Diagnostic, Manifest, MANIFEST_FILE};
 
 const MANIFEST_ENV: &str = "TAILWIND_TYPED_MANIFEST";
+/// Set (to anything but `0`): the manifest's legacy collisions are not errors.
+/// The way out when the legacy stylesheet is written by a build that needs a
+/// crate compiled which collides with a rule that the stylesheet on disk
+/// still has: build with it, then regenerate the manifest.
+const SKIP_COLLISIONS_ENV: &str = "TAILWIND_TYPED_SKIP_COLLISIONS";
 
 /// A checked class list: `tw!("flex gap-2")` → `tailwind_typed::Tw`. `{CONST}`
 /// placeholders name other `Tw` consts: `tw!("{BASE} p-4")`. See the
@@ -764,13 +769,14 @@ fn track_manifest(m: &Loaded) -> proc_macro2::TokenStream {
     paths.sort();
     paths.dedup();
     let paths = paths.iter().map(|p| p.to_string_lossy().into_owned());
-    // The variable that can name the manifest decides too: read in the crate
-    // (the macro's own `std::env::var` is nothing cargo knows of), so cargo
-    // rebuilds it when the variable is set, unset or changed.
+    // The variables that name the manifest and skip its collisions decide
+    // too: read in the crate (the macro's own `std::env::var` is nothing
+    // cargo knows of), so cargo rebuilds it when one is set, unset or changed.
     quote! {
         #[allow(dead_code)]
         fn __tailwind_typed_manifest() {
             let _ = ::core::option_env!(#MANIFEST_ENV);
+            let _ = ::core::option_env!(#SKIP_COLLISIONS_ENV);
             #(let _ = include_bytes!(#paths);)*
         }
     }
@@ -862,7 +868,11 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
         let cache = cache.get_or_insert_with(HashMap::new);
         if !cache.get(&path).is_some_and(|c| c.mtime == modified) {
             let json = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let manifest = Arc::new(Manifest::from_json(&json).map_err(|e| format!("{}: {e}", path.display()))?);
+            let mut manifest = Manifest::from_json(&json).map_err(|e| format!("{}: {e}", path.display()))?;
+            if std::env::var_os(SKIP_COLLISIONS_ENV).is_some_and(|v| !v.is_empty() && v != "0") {
+                manifest.collisions.clear();
+            }
+            let manifest = Arc::new(manifest);
             cache.insert(
                 path.clone(),
                 Cached {
