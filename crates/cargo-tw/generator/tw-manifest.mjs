@@ -544,14 +544,17 @@ if (flags.has('--wrap')) {
 // `cargo tw fmt`), which is asked for them: a pattern here would also find a
 // `tw!` in a comment, and not the strings in a `tw_fmt!` argument.
 function classLiterals(files) {
-  const rust = files.filter((file) => {
-    if (path.extname(file) !== '.rs') return false
-    try { return /\btw(_fmt)?\s*!|#\s*\[\s*tw\b/.test(fs.readFileSync(file, 'utf8')) } catch { return false }
-  })
+  const rust = files.filter((file) => path.extname(file) === '.rs')
   if (!rust.length) return {}
   const cargoTw = process.env.CARGO_TW
   if (!cargoTw) {
-    fail(`the sources have tw! literals (${path.relative(configDir, rust[0])}), which cargo-tw finds: ` +
+    // Run with node alone. That is fine while no file has what looks like a
+    // literal (`tw!(`, `#[tw`, with whitespace or comments between the tokens).
+    const gap = String.raw`(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*`
+    const literal = new RegExp(String.raw`\btw(_fmt)?${gap}!${gap}[(\[{]|#${gap}\[${gap}tw\b`)
+    const first = rust.find((file) => { try { return literal.test(fs.readFileSync(file, 'utf8')) } catch { return false } })
+    if (!first) return {}
+    fail(`the sources seem to have tw! literals (${path.relative(configDir, first)}), which cargo-tw finds: ` +
       `run \`cargo tw manifest\`, or set CARGO_TW to the cargo-tw binary`)
   }
   const run = spawnSync(cargoTw, ['tw', 'literals'],

@@ -17,6 +17,9 @@ import { fileURLToPath } from 'node:url'
 import { Scanner } from '@tailwindcss/oxide'
 import { compile } from 'tailwindcss'
 
+// The generator runs in each test project's directory.
+if (process.env.CARGO_TW) process.env.CARGO_TW = path.resolve(process.env.CARGO_TW)
+
 const require = createRequire(import.meta.url)
 const generator = fileURLToPath(new URL('tw-manifest.mjs', import.meta.url))
 const version = JSON.parse(fs.readFileSync(require.resolve('tailwindcss/package.json'), 'utf8')).version
@@ -169,7 +172,7 @@ const SOURCE = 'fn main() { let _ = "flex p-4"; }\n'
     'src/main.rs': [
       '// é tw!("left-6")',
       'const S: &str = "tw!(\\"bottom-8\\")";',
-      'const A: Tw = tw ! (/* é */ "top-2");',
+      'const A: Tw = tw /* é */ ! (/* é */ "top-2");',
       'fn f(a: &str) -> TwString { tw_fmt!("{}", if a == "inset-3" { "right-4" } else { "" }) }',
       '#[derive(TwVariant)] enum E { #[tw("z-10")] A }',
     ].join('\n') + '\n',
@@ -179,6 +182,17 @@ const SOURCE = 'fn main() { let _ = "flex p-4"; }\n'
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'tw-manifest.json'), 'utf8'))
   assert.deepEqual(Object.keys(manifest.emission).sort(), ['bottom-8', 'inset-3', 'left-6'], 'spelled outside tw! literals')
   assert.deepEqual(Object.keys(manifest.collisions).sort(), ['right-4', 'top-2', 'z-10'], 'only in tw! literals')
+
+  // Run with node alone, the generator stops at what looks like a literal,
+  // and not at a `tw` that is something else.
+  const alone = (source) => {
+    fs.writeFileSync(path.join(dir, 'src/main.rs'), source)
+    const run = spawnSync(process.execPath, [generator, path.join(dir, 'tailwind-typed.json'), '--check'],
+      { cwd: dir, encoding: 'utf8', env: { ...process.env, CARGO_TW: '' } })
+    return run.stdout + run.stderr
+  }
+  assert.match(alone('const A: Tw = tw /* c */ !("top-2");\n'), /seem to have tw! literals \(src\/main\.rs\)/)
+  assert.doesNotMatch(alone('fn f(a: &P, b: &P) -> bool { a.tw != b.tw }\n'), /tw! literals/)
   fs.rmSync(dir, { recursive: true })
 }
 

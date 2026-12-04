@@ -16,11 +16,26 @@ pub struct Literal {
     pub format: bool,
 }
 
+/// Whether `src` can have class literals at all: each one follows a `tw` or a
+/// `tw_fmt`, with whatever whitespace and comments in between. For leaving
+/// the other files unread (and unreported, when they don't lex).
+pub fn may_have_literals(src: &str) -> bool {
+    src.contains("tw")
+}
+
+/// `src` as tokens; the error says where in `src` it stops being Rust.
+fn lex(src: &str) -> Result<TokenStream, String> {
+    src.parse().map_err(|e: proc_macro2::LexError| {
+        let at = e.span().start();
+        format!("doesn't lex at line {}, column {}", at.line, at.column + 1)
+    })
+}
+
 /// Class literals in `src`, in source order: the `tw!`/`tw_fmt!`/`#[tw]`
 /// literals, and string literals in a `tw_fmt!` argument's branches (which the
 /// macro checks as class lists too).
 pub fn find(src: &str) -> Result<Vec<Literal>, String> {
-    let stream: TokenStream = src.parse().map_err(|e| format!("{e:?}"))?;
+    let stream = lex(src)?;
     let mut out = Vec::new();
     walk(stream, &mut out);
     out.sort_by_key(|l| l.start);
@@ -136,7 +151,7 @@ const REPEATED: &str = "the element has several class attributes, which rsx only
 /// `unchecked(` calls. A component's `class` prop (`Card { class: "…" }`) is
 /// left out: it may take a plain string.
 pub fn raw_classes(src: &str) -> Result<(Vec<Attribute>, Vec<usize>), String> {
-    let stream: TokenStream = src.parse().map_err(|e| format!("{e:?}"))?;
+    let stream = lex(src)?;
     let (mut raw, mut unchecked) = (Vec::new(), Vec::new());
     walk_raw(stream, false, &mut raw, &mut unchecked);
     raw.sort_by_key(|a: &Attribute| a.literals[0].start);
@@ -349,6 +364,13 @@ rsx! {
         let src = "// é ü\nconst A: Tw = /* ö */ tw!(\"p-2\");";
         let l = &find(src).unwrap()[0];
         assert_eq!(&src[l.start..l.end], "\"p-2\"");
+    }
+
+    #[test]
+    fn a_lex_error_is_at_its_place_in_the_file() {
+        // Whatever was lexed before in the process.
+        find("const A: Tw = tw!(\"p-2\");").unwrap();
+        assert_eq!(find("fn f() {}\nconst A: &str = \"open;\n").unwrap_err(), "doesn't lex at line 2, column 17");
     }
 
     #[test]
