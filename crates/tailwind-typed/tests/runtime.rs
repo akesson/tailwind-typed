@@ -116,6 +116,27 @@ fn no_conflict_passes() {
     assert_eq!(s, "w-4 p-2 w-4");
 }
 
+#[test]
+fn equal_classes_are_equal() {
+    const FLEX: Tw = tw!("flex");
+    const PLAIN: Tw = tw!("group w-4 flex p-2");
+    // `group` has no key; the placeholder is between two runs of the literal.
+    let composed = tw!("group w-4 {FLEX} p-2");
+    assert_eq!(composed, PLAIN);
+    let set: std::collections::HashSet<Tw> = [composed, PLAIN].into();
+    assert_eq!(set.len(), 1);
+    assert_ne!(composed, tw!("group w-4 flex p-4"));
+    // A `Tw` const is a pattern.
+    assert!(matches!(composed, PLAIN));
+
+    #[derive(tailwind_typed::TwVariant)]
+    enum Size {
+        #[tw("group w-4 {FLEX} p-2")]
+        Composed,
+    }
+    assert_eq!(Size::Composed.tw(), PLAIN);
+}
+
 #[cfg_attr(not(debug_assertions), allow(dead_code))] // used by a debug-only test
 struct Card {
     padded: bool,

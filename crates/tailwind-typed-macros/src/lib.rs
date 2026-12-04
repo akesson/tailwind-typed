@@ -104,15 +104,26 @@ fn tw_value(m: &Loaded, lit: &LitStr) -> Result<proc_macro2::TokenStream, proc_m
         })
         .collect();
     // The literal runs between placeholders, collapsed, interleaved with the consts' strings.
-    let mut strs = Vec::new();
+    // The keys go in the same order, so that equal classes have equal keys
+    // (`Tw`'s `==` compares both): a literal's classes are distinct, so a
+    // key's class says which run it is of.
+    let run_keys = |run: &str| {
+        let of_run: Vec<ClassKey> =
+            keys.iter().filter(|k| run.split_whitespace().any(|c| c == k.class)).cloned().collect();
+        key_slice(&of_run)
+    };
+    let (mut strs, mut sets) = (Vec::new(), Vec::new());
     let mut at = 0;
     for (ph, path) in parsed.placeholders.iter().zip(&paths) {
         let run = collapse(&parsed.checked[at..ph.start]);
+        sets.push(run_keys(&run));
+        sets.push(quote_spanned!(span=> #path.__tw_keys()));
         strs.push(quote!(#run));
         strs.push(quote_spanned!(span=> #path.__tw_str()));
         at = ph.end;
     }
     let run = collapse(&parsed.checked[at..]);
+    sets.push(run_keys(&run));
     strs.push(quote!(#run));
     // All parts are consts: every check runs in the `const` item.
     let [checks, ..] = check_buckets(&parts, &keys, span);
@@ -121,7 +132,7 @@ fn tw_value(m: &Loaded, lit: &LitStr) -> Result<proc_macro2::TokenStream, proc_m
         const __TW_LEN: usize = #p::joined_len(__TW_PARTS);
         const __TW_BYTES: [u8; __TW_LEN] = #p::join::<__TW_LEN>(__TW_PARTS);
         const __TW_STR: &str = #p::utf8(&__TW_BYTES);
-        const __TW_SETS: &[&[#p::Key]] = &[#key_values #(, #paths.__tw_keys())*];
+        const __TW_SETS: &[&[#p::Key]] = &[#(#sets),*];
         const __TW_KLEN: usize = #p::keys_len(__TW_SETS);
         const __TW_KEYS: [#p::Key; __TW_KLEN] = #p::join_keys::<__TW_KLEN>(__TW_SETS);
         const _: () = { #(#checks)* };
