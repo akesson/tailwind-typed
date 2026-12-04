@@ -274,3 +274,303 @@ fn a_class_list_must_pass_in_every_project() {
     // One project alone is `check_classes`.
     assert_eq!(check_classes_in(&both[1..], "animate-marquee").diagnostics, check(&other, "animate-marquee"));
 }
+
+/// Classes are text: any character can be in an arbitrary value.
+#[test]
+fn accepts_classes_that_are_not_ascii() {
+    accepts_each(
+        "content-['✓'] before:content-['•'] content-['é_à'] font-['Ünïcode'] [--inline-label:'é'] w-[calc(1px+2px)]",
+    );
+    rejects("p-2 é", "é", "unknown utility `é`");
+    rejects("é:flex", "é", "unknown variant `é:`");
+}
+
+/// Whatever is in the literal, the check answers: a panic would be the
+/// macro's, with no word about the class. Strings of the pieces classes are
+/// made of, in every order, with characters of one to four bytes among them.
+#[test]
+fn never_panics() {
+    const PIECES: &[&str] = &[
+        "p",
+        "w",
+        "bg",
+        "text",
+        "content",
+        "group",
+        "peer",
+        "data",
+        "supports",
+        "not",
+        "has",
+        "min",
+        "nth",
+        "@",
+        "md",
+        "hover",
+        "red",
+        "500",
+        "sm",
+        "13",
+        "1",
+        "0",
+        "2",
+        ".",
+        "5",
+        "%",
+        "px",
+        "rem",
+        "calc",
+        "var",
+        "url",
+        "theme",
+        "--",
+        "--space-100",
+        "--x",
+        "-",
+        "_",
+        "/",
+        ":",
+        "!",
+        "*",
+        "#",
+        "&",
+        "=",
+        ",",
+        ";",
+        "'",
+        "\"",
+        "\\",
+        "[",
+        "]",
+        "(",
+        ")",
+        "{",
+        "}",
+        " ",
+        "\t",
+        "\n",
+        "é",
+        "→",
+        "✓",
+        "😀",
+        "length",
+        "color",
+    ];
+    // With few classes to suggest for an unknown one (the search among all of
+    // them takes most of a check's time): the rest of the manifest is the fixture's.
+    let json = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/tw-manifest.json")).unwrap();
+    let mut small: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let classes = small["classes"].as_object_mut().unwrap();
+    let keep: Vec<String> = classes.keys().step_by(200).cloned().collect();
+    classes.retain(|class, _| keep.contains(class));
+    let small = Manifest::from_json(&small.to_string()).unwrap();
+    // xorshift: the same strings in every run.
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    for _ in 0..40_000 {
+        let input: String = (0..1 + next(12)).map(|_| PIECES[next(PIECES.len())]).collect();
+        let checked = std::panic::catch_unwind(|| tailwind_typed_core::check_classes(&small, &input));
+        let checked = checked.unwrap_or_else(|_| panic!("the check panics on {input:?}"));
+        // A diagnostic is of a part of the input that can be shown.
+        for d in &checked.diagnostics {
+            assert!(input.get(d.start..d.end).is_some(), "{input:?}: no {}..{} ({})", d.start, d.end, d.message);
+        }
+    }
+}
+
+/// An arbitrary value, modifier or variant with nothing in it (`_` is a
+/// space): Tailwind generates nothing for the class.
+#[test]
+fn rejects_arbitrary_values_that_are_empty() {
+    rejects("w-[]", "w-[]", "`w-[]`: an arbitrary value can't be empty");
+    rejects("flex w-[_]", "w-[_]", "an arbitrary value can't be empty");
+    rejects("-mt-[__]", "-mt-[__]", "`-mt-[__]`: an arbitrary value can't be empty");
+    rejects("w-[length:]", "w-[length:]", "an arbitrary value can't be empty");
+    rejects("bg-red-500/[]", "bg-red-500/[]", "does not accept the modifier `/[]`");
+    rejects("[]:flex", "[]", "malformed arbitrary variant `[]:`");
+    rejects("[_]:flex", "[_]", "malformed arbitrary variant `[_]:`");
+    rejects("data-[]:flex", "data-[]", "unknown variant `data-[]:`");
+    rejects("group-[_]:flex", "group-[_]", "unknown variant");
+    rejects("peer-[]/email:flex", "peer-[]/email", "unknown variant");
+    // An escaped underscore is one.
+    accepts_each(r"w-[\_] content-['_'] [&_p]:flex data-[x]:flex");
+}
+
+#[test]
+fn rejects_what_is_in_parentheses_but_not_a_variable() {
+    rejects("bg-(nope)", "bg-(nope)", "`(nope)` must be a CSS variable, like `bg-(--my-var)`");
+    rejects("p-(space-100)", "p-(space-100)", "must be a CSS variable, like `p-(--my-var)`");
+    // A hint that is no type: Tailwind takes the variable as it does without one.
+    accepts_each("w-(foo:--space-100) font-(foo:--space-100)");
+    // A root that takes no value of its own kind is not that root.
+    rejects("max-w-screen-(--space-100)", "max-w-screen-(--space-100)", "unknown utility");
+    rejects("max-w-screen-[10px]", "max-w-screen-[10px]", "unknown utility");
+}
+
+/// What a root takes is the manifest's to say: in Tailwind 4.1.5 nearly every
+/// root takes any arbitrary value, so here is `w-` as a root that doesn't.
+#[test]
+fn a_root_says_which_arbitrary_values_it_takes() {
+    let json = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/tw-manifest.json")).unwrap();
+    let mut m: serde_json::Value = serde_json::from_str(&json).unwrap();
+    // The samples that are colors: a value is taken like the first sample of its kind.
+    let colors: Vec<usize> = (0..m["arb_samples"].as_array().unwrap().len())
+        .filter(|&i| ["#caedd5", "rgb(1_2_3)", "red", "transparent"].contains(&m["arb_samples"][i].as_str().unwrap()))
+        .collect();
+    assert_eq!(colors.len(), 4, "the color samples of the fixture");
+    let w = &mut m["functional"]["w"];
+    for i in colors {
+        w["arb"][i] = serde_json::Value::Null;
+    }
+    w["arb_typed"].as_object_mut().unwrap().remove("color").expect("`w-[color:…]` in the fixture");
+    w["var_typed"].as_object_mut().unwrap().remove("color").expect("`w-(color:…)` in the fixture");
+    let m = Manifest::from_json(&m.to_string()).unwrap();
+    let message = |class: &str| match &check(&m, class)[..] {
+        [d] => d.message.clone(),
+        other => panic!("{class}: {other:#?}"),
+    };
+    assert_eq!(message("w-[blue]"), "`w-[blue]`: Tailwind 4.1.5 generates nothing for this `w-` value");
+    assert_eq!(message("w-[color:blue]"), "`w-` does not accept a `color` value");
+    assert_eq!(message("w-(color:--success-200)"), "`w-` does not accept a `color` variable");
+    // The values it still takes, and a hint that is no data type (the value is as written).
+    for class in ["w-[10px]", "w-[length:10px]", "w-(length:--space-100)", "w-[foo:10px]"] {
+        assert_eq!(check(&m, class), [], "{class}");
+    }
+    // A value like none of the samples can't be told: accepted, and it conflicts with nothing.
+    use tailwind_typed_core::{resolve, Props};
+    assert_eq!(check(&m, "w-[10%_20%] w-4"), []);
+    assert_eq!(resolve(&m, "w-[10%_20%]"), Ok(Props::Unknown));
+    assert_eq!(resolve(&m, "-mt-[10%_20%]"), Ok(Props::Unknown));
+}
+
+/// A modifier is that of what the class sets: a line height for a font size,
+/// an opacity for a color.
+#[test]
+fn a_modifier_goes_with_what_the_class_sets() {
+    accepts_each("text-sm/6 text-sm/none text-sm/tight text-[10px]/6 text-red-500/50 text-red-500/37.5");
+    rejects("text-red-500/tight", "text-red-500/tight", "`text-red-500` does not accept the modifier `/tight`");
+    rejects("text-sm/6.3", "text-sm/6.3", "`text-sm` does not accept the modifier `/6.3`");
+    // A number as Tailwind writes one, a multiple of 0.25.
+    rejects("bg-red-500/050", "bg-red-500/050", "does not accept the modifier `/050`");
+    rejects("bg-red-500/5.55", "bg-red-500/5.55", "does not accept the modifier `/5.55`");
+    // Any word: a color space, a container's name.
+    accepts_each("bg-linear-to-r/oklch bg-linear-45/oklch bg-conic/oklch bg-radial/[in_oklch] @container/sidebar");
+    rejects("bg-linear-[45deg]/oklch", "bg-linear-[45deg]/oklch", "`bg-linear-[45deg]` does not take a modifier");
+    rejects("shadow-inherit/50", "shadow-inherit/50", "`shadow-inherit` does not take a modifier (`/50`)");
+    // The root on its own takes one where Tailwind says so.
+    accepts_each("shadow/50 drop-shadow/50");
+    rejects("rounded/50", "rounded/50", "`rounded` does not take a modifier (`/50`)");
+    // A value with a type hint takes one if what it then sets does.
+    accepts_each("bg-[color:red]/50 stroke-(color:--success-200)/50");
+    rejects("bg-[length:10px]/50", "bg-[length:10px]/50", "`bg-[length:10px]` does not take a modifier");
+    rejects("stroke-(length:--space-100)/50", "stroke-(length:--space-100)/50", "does not take a modifier");
+    // An arbitrary property's is an opacity.
+    accepts_each("[color:red]/50 [color:red]/[0.3] [--my_var:1]/50 [grid-area:1/2/3/4]");
+    rejects("[color:red]/foo", "[color:red]/foo", "`[color:red]` does not accept the modifier `/foo`");
+
+    // What it sets with the modifier is what conflicts.
+    rejects("text-[10px]/6 text-sm", "text-sm", "both set `font-size`, `line-height`");
+    accepts("text-[10px] leading-4");
+    accepts("shadow-red-500/50 shadow-md/50");
+    rejects("shadow-md/50 shadow-lg/20", "shadow-lg/20", "`--tw-shadow-alpha`");
+}
+
+/// Values and names that Tailwind's class list has none of.
+#[test]
+fn accepts_what_tailwind_does_not_list() {
+    accepts_each("from-13% via-0% to-100% mask-x-from-13% font-stretch-73% max-w-screen-sm filter-none");
+    rejects("from-13.5%", "from-13.5%", "unknown utility");
+    rejects("from-007%", "from-007%", "unknown utility");
+    rejects("font-stretch-13%", "font-stretch-13%", "unknown utility");
+    rejects("w-7/09", "w-7/09", "`w-7` does not accept the modifier `/09`");
+    // A type that only a hint names.
+    accepts("bg-[size:10px] bg-red-500");
+    rejects("bg-[size:10px] bg-cover", "bg-cover", "both set `background-size`");
+}
+
+/// Tailwind takes `[property:value]` for any property that starts with a
+/// lowercase letter or `-`.
+#[test]
+fn arbitrary_property_names() {
+    accepts_each("[--my_var:1] [-webkit-line-clamp:2] [--:1] [color:_]");
+    rejects("[Color:red]", "[Color:red]", "invalid arbitrary property `[Color:red]`");
+    rejects("[color:]", "[color:]", "invalid arbitrary property");
+    rejects("[color]", "[color]", "needs the form `[property:value]`");
+}
+
+/// A `;` or a `}` would end the declaration, and a bracket that isn't paired
+/// leaves it open. Tailwind before 4.3 (the fixture's too) lets the unpaired
+/// `(` through, into CSS that no browser reads: refused whatever the version.
+#[test]
+fn rejects_arbitrary_values_that_are_not_well_formed() {
+    let unpaired = "an arbitrary value can't have a `;`, a `}` or a bracket that isn't paired";
+    for class in ["w-[a;b]", "w-[a}b]", "w-[a)b]", "w-[calc(1px]", "w-[calc(1px))]", "w-[(a]]", "-mt-[(]"] {
+        rejects(class, class, unpaired);
+    }
+    rejects("[color:red;top:0]", "[color:red;top:0]", "invalid arbitrary property");
+    rejects("[color:calc(1px]", "[color:calc(1px]", "invalid arbitrary property");
+    rejects("bg-red-500/[(a]", "bg-red-500/[(a]", "does not accept the modifier `/[(a]`");
+    rejects("[&{a}]:flex", "[&{a}]", "malformed arbitrary variant");
+    rejects("[&a)b]:flex", "[&a)b]", "malformed arbitrary variant");
+    // Unpaired, the `(` and the `'` have the `:` after them too: all of it is one utility.
+    rejects("[&:nth-child(2]:flex", "[&:nth-child(2]:flex", "unknown utility");
+    rejects("[&'a]:flex", "[&'a]:flex", "unknown utility");
+    rejects("group-[a;b]:flex", "group-[a;b]", "unknown variant");
+    // Inside brackets or a string, and escaped, they are text.
+    accepts_each(r"w-[calc((1px+2px)*2)] w-[(a;b)] content-['a;b'] content-[')'] w-[\(a] [color:(a}b)]");
+    accepts_each(r"[&:nth-child(2)]:flex [&[data-x='a;b']]:flex supports-[(display:grid)]:flex");
+
+    // A `:` with no type before it: nothing since Tailwind 4.1.18.
+    rejects("w-[:10px]", "w-[:10px]", "`w-[:10px]`: there is no type before the `:`");
+    rejects("bg-(:--success-200)", "bg-(:--success-200)", "`bg-(:--success-200)`: there is no type before the `:`");
+}
+
+/// A manifest of the format before `modifiers` has one `modifier` for a root:
+/// its classes are checked as the release that generated it did.
+#[test]
+fn the_modifiers_of_an_earlier_manifest() {
+    let json = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/tw-manifest.json")).unwrap();
+    let mut m: serde_json::Value = serde_json::from_str(&json).unwrap();
+    m["version"] = 4.into();
+    m.as_object_mut().unwrap().remove("property_modifier").expect("`property_modifier` in the fixture");
+    let shadow = m["functional"]["shadow"].as_object_mut().unwrap();
+    shadow.remove("modifiers").expect("`modifiers` in the fixture");
+    shadow.insert(
+        "modifier".into(),
+        serde_json::json!({ "int": true, "decimal": true, "arb": true, "var": true, "named": [], "adds": ["--tw-shadow-alpha"] }),
+    );
+    let m = Manifest::from_json(&m.to_string()).unwrap();
+    let message = |class: &str| match &check(&m, class)[..] {
+        [d] => d.message.clone(),
+        other => panic!("{class}: {other:#?}"),
+    };
+    for class in ["shadow-md/50", "shadow-md/37.5", "shadow-md/[0.3]", "shadow-red-500/50", "bg-red-500/50"] {
+        assert_eq!(check(&m, class), [], "{class}");
+    }
+    assert_eq!(message("shadow-md/tight"), "`shadow-md` does not accept the modifier `/tight`");
+    assert!(message("shadow-md/50 shadow-lg/20").contains("`--tw-shadow-alpha`"));
+    assert_eq!(message("[color:red]/50"), "`[color:red]` does not accept the modifier `/50`");
+}
+
+/// Since Tailwind 4.2 `aspect-` takes a fraction of multiples of 0.25
+/// (`ratio` in the manifest; the fixture's 4.1.5 takes whole numbers).
+#[test]
+fn a_fraction_of_decimals_where_the_root_takes_one() {
+    rejects("aspect-1.5/2", "aspect-1.5/2", "`aspect-` does not accept the bare value `1.5`");
+    let json = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/tw-manifest.json")).unwrap();
+    let mut m: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let bare = &mut m["functional"]["aspect"]["bare"];
+    bare["ratio"] = bare["fraction"].clone();
+    let m = Manifest::from_json(&m.to_string()).unwrap();
+    for class in ["aspect-1.5/2", "aspect-16/9.5", "aspect-0/37.5", "aspect-16/9"] {
+        assert_eq!(check(&m, class), [], "{class}");
+    }
+    for class in ["aspect-13.3/2", "aspect-016/9", "aspect-1.50/2", "w-1.5/2"] {
+        assert_eq!(check(&m, class).len(), 1, "{class}");
+    }
+}

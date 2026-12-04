@@ -7,12 +7,14 @@
 //! tests/fixture/exact.json is real Tailwind's answer for every utility in
 //! tests/fixture/corpus.txt (the class strings of a real Dioxus app with custom properties, colors and
 //! component class names anonymized or removed, plus
-//! every functional root × a spread of value shapes). Regenerate with:
+//! every functional root × a spread of value shapes), for every variant form
+//! in tests/fixture/variants.txt and for every class in tests/fixture/edge.txt
+//! (written by hand: the shapes a generated corpus has none of). Regenerate with:
 //!   node crates/cargo-tw/generator/tw-manifest.mjs crates/tailwind-typed-core/tests/fixture/tailwind-typed.json \
-//!     --resolve < <(cat crates/tailwind-typed-core/tests/fixture/{corpus,variants}.txt) > crates/tailwind-typed-core/tests/fixture/exact.json
+//!     --resolve < <(cat crates/tailwind-typed-core/tests/fixture/{corpus,variants,edge}.txt) > crates/tailwind-typed-core/tests/fixture/exact.json
 
 use std::collections::BTreeMap;
-use tailwind_typed_core::{resolve, Manifest, Props};
+use tailwind_typed_core::{check, resolve, Manifest, Props};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture");
 
@@ -66,13 +68,44 @@ fn variants_match_tailwind() {
     let mut wrong = vec![];
     for class in variants.lines() {
         // The fixture bans `hover`; a ban is a deliberate rejection, not a disagreement.
-        let ours = tailwind_typed_core::check(&m, class).iter().all(|d| d.message.contains("banned"));
+        let ours = check(&m, class).iter().all(|d| d.message.contains("banned"));
         let tailwind = exact[class].is_some();
         if ours != tailwind {
             wrong.push(format!("{class}: tailwind {}, tw! {}", accepted(tailwind), accepted(ours)));
         }
     }
     eprintln!("{} variant forms, {} disagreements", variants.lines().count(), wrong.len());
+    assert!(wrong.is_empty(), "\n  {}", wrong.join("\n  "));
+}
+
+/// The classes in tests/fixture/edge.txt, whole (variants and `!` included):
+/// arbitrary values that are empty, unbalanced or have stray punctuation,
+/// numbers at the edges of what a utility takes, names with nothing after
+/// them. Accepted or rejected exactly as Tailwind does, and where it is a
+/// utility alone, with the properties Tailwind sets.
+///
+/// A class goes in here when the checker and every tested Tailwind agree on
+/// it. One they disagree on is a bug in the checker: fix it, then add the class.
+#[test]
+fn edge_cases_match_tailwind() {
+    let (m, exact) = fixture();
+    let edge = std::fs::read_to_string(format!("{DIR}/edge.txt")).unwrap();
+    let mut wrong = vec![];
+    for class in edge.lines() {
+        let truth = exact.get(class).unwrap_or_else(|| panic!("exact.json has no `{class}`: regenerate it"));
+        let ours = check(&m, class).is_empty();
+        if ours != truth.is_some() {
+            wrong.push(format!("{class}: tailwind {}, tw! {}", accepted(truth.is_some()), accepted(ours)));
+            continue;
+        }
+        // A utility alone (`resolve` knows no variants and no `!`).
+        if let (Some(t), Ok(Props::Known(p))) = (truth, resolve(&m, class)) {
+            if &p != t {
+                wrong.push(format!("{class}: sets {p:?}, tailwind {t:?}"));
+            }
+        }
+    }
+    eprintln!("{} edge cases, {} disagreements", edge.lines().count(), wrong.len());
     assert!(wrong.is_empty(), "\n  {}", wrong.join("\n  "));
 }
 

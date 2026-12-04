@@ -872,6 +872,26 @@ fn wrappable(src: &str, attr: &literals::Attribute, error: impl Fn(&str) -> Opti
         .collect())
 }
 
+/// A source file with rsx `class:` attributes, for `migrate`.
+struct ClassFile {
+    path: PathBuf,
+    src: String,
+    /// Its class attributes, and whether each can be wrapped.
+    found: Vec<literals::Attribute>,
+    verdicts: Vec<Result<(), Vec<String>>>,
+    /// The projects it is checked against, as indexes into `migrate`'s configs.
+    projects: Vec<usize>,
+}
+
+/// A project's name in messages, and its manifest.
+type Named = (String, tailwind_typed_core::Manifest);
+
+/// The check's first message for the class list `v` in the `projects` (indexes into `manifests`).
+fn first_error(manifests: &[Named], projects: &[usize], v: &str) -> Option<String> {
+    let of: Vec<_> = projects.iter().map(|&i| (manifests[i].0.as_str(), &manifests[i].1)).collect();
+    tailwind_typed_core::check_classes_in(&of, v).diagnostics.first().map(|d| d.message.clone())
+}
+
 /// Rewrites rsx `class: "…"` strings that pass the check to `class: tw!("…")`
 /// (in every branch of a conditional value), importing `tw` where the file
 /// doesn't. Strings with `{…}` (rsx formatting) or that fail the check are
@@ -885,7 +905,6 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
             configs.push(config.clone());
         }
     }
-    // (name in messages, manifest) for each of `configs`
     let mut manifests = Vec::new();
     for config in &configs {
         let name = project.rel(config);
@@ -894,12 +913,17 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
             .ok_or_else(|| format!("{name} has no manifest yet; run `cargo tw manifest` first"))?;
         manifests.push((name, manifest));
     }
-    type Manifests = [(String, tailwind_typed_core::Manifest)];
-    let error = |manifests: &Manifests, projects: &[usize], v: &str| {
-        let of: Vec<_> = projects.iter().map(|&i| (manifests[i].0.as_str(), &manifests[i].1)).collect();
-        tailwind_typed_core::check_classes_in(&of, v).diagnostics.first().map(|d| d.message.clone())
-    };
-    // (file, source, its class attributes, whether each can be wrapped, its projects in `configs`)
+    let mut files = class_files(project, &configs, &manifests);
+    keep_hazard_spellings(&configs, &mut manifests, &mut files)?;
+    let (wrapped, left, edited) = wrap_class_strings(project, files, check)?;
+    eprintln!("{wrapped} class string(s) {}, {left} left as is", if check { "can be wrapped" } else { "wrapped" });
+    report_missing_dependency(project, edited, check);
+    Ok(!(check && wrapped > 0))
+}
+
+/// The project's source files that have class attributes, each attribute with
+/// whether the check lets it be wrapped.
+fn class_files(project: &Project, configs: &[PathBuf], manifests: &[Named]) -> Vec<ClassFile> {
     let mut files = Vec::new();
     for path in project.sources(&["rs"]) {
         let Ok(src) = std::fs::read_to_string(&path) else { continue };
@@ -910,58 +934,71 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
         let projects: Vec<usize> =
             project.projects_of(&path).iter().filter_map(|c| configs.iter().position(|known| known == c)).collect();
         let verdicts: Vec<_> =
-            found.iter().map(|attr| wrappable(&src, attr, |v| error(&manifests, &projects, v))).collect();
-        files.push((path, src, found, verdicts, projects));
+            found.iter().map(|attr| wrappable(&src, attr, |v| first_error(manifests, &projects, v))).collect();
+        files.push(ClassFile { path, src, found, verdicts, projects });
     }
+    files
+}
 
-    // A plain string is a spelling Tailwind emits the class for; a wrapped one
-    // is a checked use. So wrapping the last plain spelling of a class with an
-    // emission hazard turns the hazard into an error in the next manifest: ask
-    // each project's generator what the collisions are once these strings are
-    // wrapped, and leave the strings that then fail.
+/// A plain string is a spelling Tailwind emits the class for; a wrapped one
+/// is a checked use. So wrapping the last plain spelling of a class with an
+/// emission hazard turns the hazard into an error in the next manifest: asks
+/// each project's generator what the collisions are once the strings that
+/// pass are wrapped, and leaves the strings that then fail.
+fn keep_hazard_spellings(configs: &[PathBuf], manifests: &mut [Named], files: &mut [ClassFile]) -> Result<(), String> {
     // file -> the strings to wrap
     let mut wrapping = BTreeMap::new();
     // For each of `configs`: whether a string to wrap spells a class with an emission hazard there.
     let mut spelled = vec![false; configs.len()];
-    for (path, src, found, verdicts, projects) in &files {
-        let ok = found.iter().zip(verdicts).filter(|(_, v)| v.is_ok());
+    for file in files.iter() {
+        let ok = file.found.iter().zip(&file.verdicts).filter(|(_, v)| v.is_ok());
         let strings: Vec<Span> = ok.flat_map(|(attr, _)| &attr.literals).copied().collect();
         if strings.is_empty() {
             continue;
         }
-        let classes: Vec<String> = strings.iter().filter_map(|r| literals::value(r.of(src))).collect();
-        for &i in projects {
+        let classes: Vec<String> = strings.iter().filter_map(|r| literals::value(r.of(&file.src))).collect();
+        for &i in &file.projects {
             let emission = &manifests[i].1.emission;
             spelled[i] |= classes.iter().flat_map(|v| v.split_whitespace()).any(|class| emission.contains_key(class));
         }
-        wrapping.insert(path.to_string_lossy().into_owned(), strings);
+        wrapping.insert(file.path.to_string_lossy().into_owned(), strings);
     }
-    if spelled.contains(&true) {
-        for (i, config) in configs.iter().enumerate().filter(|(i, _)| spelled[*i]) {
-            manifests[i].1.collisions = Generator::of(config).collisions_wrapping(&wrapping)?;
-        }
-        for (_, src, found, verdicts, projects) in &mut files {
-            let wrapped_error = |v: &str| {
-                error(&manifests, projects, v).map(|e| {
-                    format!(
-                        "once the plain strings are wrapped, {e}. Fix the legacy rule, or list the class in \
-                         \"allow_collisions\" and migrate again"
-                    )
-                })
-            };
-            for (attr, verdict) in found.iter().zip(verdicts) {
-                if verdict.is_ok() {
-                    *verdict = wrappable(src, attr, wrapped_error);
-                }
+    if !spelled.contains(&true) {
+        return Ok(());
+    }
+    for (i, config) in configs.iter().enumerate().filter(|(i, _)| spelled[*i]) {
+        manifests[i].1.collisions = Generator::of(config).collisions_wrapping(&wrapping)?;
+    }
+    for file in files.iter_mut() {
+        let wrapped_error = |v: &str| {
+            first_error(manifests, &file.projects, v).map(|e| {
+                format!(
+                    "once the plain strings are wrapped, {e}. Fix the legacy rule, or list the class in \
+                     \"allow_collisions\" and migrate again"
+                )
+            })
+        };
+        for (attr, verdict) in file.found.iter().zip(&mut file.verdicts) {
+            if verdict.is_ok() {
+                *verdict = wrappable(&file.src, attr, wrapped_error);
             }
         }
     }
+    Ok(())
+}
 
+/// Wraps the strings that can be (with `check`, lists them) and lists the
+/// others with why not: how many of each, and the files that are (or would
+/// be) edited. The strings of a file that another project of this run reports
+/// are wrapped and listed there.
+fn wrap_class_strings(
+    project: &Project,
+    files: Vec<ClassFile>,
+    check: bool,
+) -> Result<(usize, usize, Vec<PathBuf>), String> {
     let (mut wrapped, mut left) = (0, 0);
     let mut edited = Vec::new();
-    // The strings of a file that another project of this run reports count
-    // above (they will be wrapped), and are wrapped and listed there.
-    for (path, src, found, verdicts, _) in files.into_iter().filter(|file| project.reports(&file.0)) {
+    for ClassFile { path, src, found, verdicts, .. } in files.into_iter().filter(|file| project.reports(&file.path)) {
         let mut edits: Vec<(Span, String)> = Vec::new();
         for (attr, verdict) in found.iter().zip(verdicts) {
             match verdict {
@@ -1001,9 +1038,12 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
         println!("wrapped {} class string(s) in {}", edits.len(), project.rel(&path));
         edited.push(path);
     }
-    eprintln!("{wrapped} class string(s) {}, {left} left as is", if check { "can be wrapped" } else { "wrapped" });
-    // `tw!` needs the dependency: say which crates that use it (or will, once
-    // their strings are wrapped) can't name it yet.
+    Ok((wrapped, left, edited))
+}
+
+/// `tw!` needs the dependency: says which crates that use it (or will, once
+/// the strings of `edited` are wrapped) can't name it yet.
+fn report_missing_dependency(project: &Project, edited: Vec<PathBuf>, check: bool) {
     let mut using: Vec<PathBuf> = project.literal_files().into_iter().map(|file| file.path).collect();
     using.retain(|path| project.reports(path));
     using.extend(edited);
@@ -1019,7 +1059,6 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
             eprintln!("  {} ({name})", project.rel(manifest));
         }
     }
-    Ok(!(check && wrapped > 0))
 }
 
 /// The crate that the macros come from.

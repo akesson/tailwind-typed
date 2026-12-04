@@ -44,7 +44,7 @@ jobs:
             $F/tailwind-typed.json > $F/tailwind-typed.ci.json
           node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.ci.json 2> /tmp/generator.log || { cat /tmp/generator.log; exit 1; }
           cat /tmp/generator.log
-          cat $F/corpus.txt $F/variants.txt | node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.ci.json --resolve > /tmp/exact.json
+          cat $F/corpus.txt $F/variants.txt $F/edge.txt | node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.ci.json --resolve > /tmp/exact.json
       - run: cargo test -p tailwind-typed-core --test exact
         env:
           TW_EXACT_MANIFEST: /tmp/tw-manifest.json

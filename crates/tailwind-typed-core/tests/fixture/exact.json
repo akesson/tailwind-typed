@@ -51908,5 +51908,1355 @@
  ],
  "data-a$b:flex": [
   "&[data-a$b]{display}"
- ]
+ ],
+ "w-[]": null,
+ "w-[_]": null,
+ "w-[__]": null,
+ "bg-[]": null,
+ "p-()": null,
+ "p-(--)": [
+  "padding"
+ ],
+ "w-(--space-100": null,
+ "w-[10px": null,
+ "w-10px]": null,
+ "[color:]": null,
+ "[:red]": null,
+ "[color:red]": [
+  "color"
+ ],
+ "[color:_]": [
+  "color"
+ ],
+ "[--x:]": null,
+ "[--x:1]": [
+  "--x"
+ ],
+ "w-[10px]/50": null,
+ "bg-red-500/": null,
+ "bg-red-500/[]": null,
+ "bg-red-500/()": null,
+ "bg-red-500/(--inline-alpha)": [
+  "background-color"
+ ],
+ "bg-red-500/50/50": null,
+ "bg-red-500//50": null,
+ "text-sm/[]": null,
+ "/50": null,
+ "-": null,
+ "--": null,
+ "-[10px]": null,
+ "w-": null,
+ "w--4": null,
+ "-w-4": null,
+ "w-4-": null,
+ "w-1/0": [
+  "width"
+ ],
+ "w-0/1": [
+  "width"
+ ],
+ "w-1/2/3": null,
+ "w-01": null,
+ "w-1.50": null,
+ "w-.5": null,
+ "w-0.5": [
+  "width"
+ ],
+ "w-1.": null,
+ "p-0.25": [
+  "padding"
+ ],
+ "p-00": null,
+ "p-1e3": null,
+ "z-1.5": null,
+ "z--1": null,
+ "-z-1": [
+  "z-index"
+ ],
+ "opacity-101": [
+  "opacity"
+ ],
+ "opacity-100.5": [
+  "opacity"
+ ],
+ "!p-2!": null,
+ "!!p-2": null,
+ "p-2!!": null,
+ "md:": null,
+ ":flex": null,
+ "md::flex": null,
+ "md:hover": null,
+ "[&]:flex": [
+  "display"
+ ],
+ "[_]:flex": null,
+ "[&_p]:flex": [
+  "& p{display}"
+ ],
+ "[@media(min-width:1px)]:flex": [
+  "@media (min-width:1px){display}"
+ ],
+ "data-[]:flex": null,
+ "data-[_]:flex": null,
+ "aria-[]:flex": null,
+ "supports-[]:flex": null,
+ "group-[]:flex": null,
+ "has-[]:flex": null,
+ "not-[]:flex": null,
+ "min-[]:flex": null,
+ "min-[10px]:flex": [
+  "@media (width >= 10px){display}"
+ ],
+ "max-[]:flex": null,
+ "nth-[]:flex": null,
+ "nth-0:flex": [
+  "&:nth-child(0){display}"
+ ],
+ "nth-[2n+1]:flex": [
+  "&:nth-child(2n+1){display}"
+ ],
+ "@[]:flex": null,
+ "@[10px]:flex": [
+  "@container (width >= 10px){display}"
+ ],
+ "@md/name:flex": [
+  "@container name (width >= 28rem){display}"
+ ],
+ "@/name:flex": null,
+ "group-hover/a/b:flex": null,
+ "peer-[]/x:flex": null,
+ "*:*:flex": [
+  ":is(& > *) :is(& > *){display}"
+ ],
+ "md:md:flex": [
+  "@media (width >= 48rem) @media (width >= 48rem){display}"
+ ],
+ "dark:dark:flex": [
+  "@media (prefers-color-scheme: dark) @media (prefers-color-scheme: dark){display}"
+ ],
+ "w-[calc(1px+2px)]": [
+  "width"
+ ],
+ "w-[calc(1px_+_2px)]": [
+  "width"
+ ],
+ "w-[var(--space-100)]": [
+  "width"
+ ],
+ "w-[var(--space-100,_1px)]": [
+  "width"
+ ],
+ "w-[theme(spacing.4)]": [
+  "width"
+ ],
+ "w-[--space-100]": [
+  "width"
+ ],
+ "w-(--space-100,1px)": [
+  "width"
+ ],
+ "w-(--space-100,_1px)": [
+  "width"
+ ],
+ "bg-[color:var(--success-200)]": [
+  "background-color"
+ ],
+ "bg-[url('a_b.png')]": [
+  "background-image"
+ ],
+ "bg-[url(a\\_b.png)]": [
+  "background-image"
+ ],
+ "content-['a_b']": [
+  "--tw-content",
+  "content"
+ ],
+ "content-[\"a\"]": [
+  "--tw-content",
+  "content"
+ ],
+ "content-[attr(x)]": [
+  "--tw-content",
+  "content"
+ ],
+ "font-['Inter']": [
+  "font-family"
+ ],
+ "text-[color:red]": [
+  "color"
+ ],
+ "text-[foo:1rem]": [
+  "color"
+ ],
+ "w-[length:]": null,
+ "w-[10px]!": [
+  "width"
+ ],
+ "!w-[10px]": [
+  "width"
+ ],
+ "[color:red]!": [
+  "color"
+ ],
+ "[color:red_!important]": [
+  "color"
+ ],
+ "[-webkit-foo:1]": [
+  "-webkit-foo"
+ ],
+ "[--X:1]": [
+  "--X"
+ ],
+ "[1a:b]": null,
+ "[a:url(x:y)]": [
+  "a"
+ ],
+ "w-[1px_]": [
+  "width"
+ ],
+ "w-[_1px]": [
+  "width"
+ ],
+ "w-[1px__2px]": [
+  "width"
+ ],
+ "w-[\\_]": [
+  "width"
+ ],
+ "w-[a\\_b]": [
+  "width"
+ ],
+ "w-[[]]": [
+  "width"
+ ],
+ "w-[var(--)]": [
+  "width"
+ ],
+ "w-['a']": [
+  "width"
+ ],
+ "w-[\"a\"]": [
+  "width"
+ ],
+ "w-[#]": [
+  "width"
+ ],
+ "w-[#12]": [
+  "width"
+ ],
+ "w-[#123]": [
+  "width"
+ ],
+ "w-[#1234567]": [
+  "width"
+ ],
+ "bg-[#12]": [
+  "background-color"
+ ],
+ "bg-[#12345]": [
+  "background-color"
+ ],
+ "bg-[#gggggg]": [
+  "background-color"
+ ],
+ "bg-[rgb(1,2,3)]": [
+  "background-color"
+ ],
+ "bg-[rgb(1_2_3/50%)]": [
+  "background-color"
+ ],
+ "bg-[color:]": null,
+ "bg-[image:]": null,
+ "bg-[url()]": [
+  "background-image"
+ ],
+ "bg-(color:--success-200)": [
+  "background-color"
+ ],
+ "bg-(color:)": null,
+ "bg-(--success-200)/50": [
+  "background-color"
+ ],
+ "bg-(--success-200)/[50%]": [
+  "background-color"
+ ],
+ "bg-(--success-200)/(--inline-alpha)": [
+  "background-color"
+ ],
+ "bg-(--success-200,red)": [
+  "background-color"
+ ],
+ "bg-(--success-200,_red)": [
+  "background-color"
+ ],
+ "bg-(--é)": [
+  "background-color"
+ ],
+ "p-(--space-100)!": [
+  "padding"
+ ],
+ "-p-(--space-100)": null,
+ "-m-(--space-100)": [
+  "margin"
+ ],
+ "-m-[10px]": [
+  "margin"
+ ],
+ "-m-[-10px]": [
+  "margin"
+ ],
+ "m-[-10px]": [
+  "margin"
+ ],
+ "-m-px": [
+  "margin"
+ ],
+ "m-px": [
+  "margin"
+ ],
+ "-m-auto": null,
+ "-m-0.5": [
+  "margin"
+ ],
+ "-m-1/2": null,
+ "-inset-1/2": [
+  "inset"
+ ],
+ "-inset-full": [
+  "inset"
+ ],
+ "-w-full": null,
+ "-top-[10%]": [
+  "top"
+ ],
+ "-translate-x-1/2": [
+  "--tw-translate-x",
+  "translate"
+ ],
+ "-translate-x-full": [
+  "--tw-translate-x",
+  "translate"
+ ],
+ "-rotate-45": [
+  "rotate"
+ ],
+ "-skew-x-3": [
+  "--tw-skew-x",
+  "transform"
+ ],
+ "-scale-50": [
+  "--tw-scale-x",
+  "--tw-scale-y",
+  "--tw-scale-z",
+  "scale"
+ ],
+ "-order-1": [
+  "order"
+ ],
+ "-z-10": [
+  "z-index"
+ ],
+ "-tracking-wide": [
+  "--tw-tracking",
+  "letter-spacing"
+ ],
+ "-indent-4": [
+  "text-indent"
+ ],
+ "-space-x-2": [
+  ":where(& > :not(:last-child)){--tw-space-x-reverse}",
+  ":where(& > :not(:last-child)){margin-inline-end}",
+  ":where(& > :not(:last-child)){margin-inline-start}"
+ ],
+ "-outline-offset-2": [
+  "outline-offset"
+ ],
+ "-underline-offset-2": [
+  "text-underline-offset"
+ ],
+ "-hue-rotate-15": [
+  "--tw-hue-rotate",
+  "filter"
+ ],
+ "-backdrop-hue-rotate-15": [
+  "--tw-backdrop-hue-rotate",
+  "-webkit-backdrop-filter",
+  "backdrop-filter"
+ ],
+ "-scroll-m-2": [
+  "scroll-margin"
+ ],
+ "-scroll-p-2": null,
+ "-bg-red-500": null,
+ "-text-sm": null,
+ "-flex": null,
+ "-grid-cols-2": null,
+ "-col-span-2": null,
+ "-col-start-2": [
+  "grid-column-start"
+ ],
+ "-row-start-2": [
+  "grid-row-start"
+ ],
+ "-mask-x-from-10%": null,
+ "-duration-100": null,
+ "w-1/2!": [
+  "width"
+ ],
+ "w-full/50": null,
+ "w-px/50": null,
+ "w-auto/50": null,
+ "w-screen": [
+  "width"
+ ],
+ "w-dvw": [
+  "width"
+ ],
+ "w-3xs": [
+  "width"
+ ],
+ "w-prose": null,
+ "max-w-prose": [
+  "max-width"
+ ],
+ "max-w-screen": [
+  "max-width"
+ ],
+ "min-w-3xs": [
+  "min-width"
+ ],
+ "h-lh": [
+  "height"
+ ],
+ "size-1/2": [
+  "height",
+  "width"
+ ],
+ "basis-full": [
+  "flex-basis"
+ ],
+ "basis-3xs": [
+  "flex-basis"
+ ],
+ "aspect-video": [
+  "aspect-ratio"
+ ],
+ "aspect-3/2": [
+  "aspect-ratio"
+ ],
+ "aspect-3": null,
+ "aspect-[3/2]": [
+  "aspect-ratio"
+ ],
+ "aspect-1.5": null,
+ "aspect-0/1": [
+  "aspect-ratio"
+ ],
+ "aspect-3/0": [
+  "aspect-ratio"
+ ],
+ "columns-3xs": [
+  "columns"
+ ],
+ "line-clamp-none": [
+  "-webkit-box-orient",
+  "-webkit-line-clamp",
+  "display",
+  "overflow"
+ ],
+ "line-clamp-1.5": null,
+ "order-first": [
+  "order"
+ ],
+ "grid-cols-none": [
+  "grid-template-columns"
+ ],
+ "grid-cols-subgrid": [
+  "grid-template-columns"
+ ],
+ "grid-cols-0.5": null,
+ "z-auto": [
+  "z-index"
+ ],
+ "z-01": null,
+ "opacity-00": null,
+ "opacity-5": [
+  "opacity"
+ ],
+ "opacity-2.5": [
+  "opacity"
+ ],
+ "opacity-2.55": null,
+ "opacity-1000": [
+  "opacity"
+ ],
+ "scale-3d": [
+  "scale"
+ ],
+ "rotate-1.5": null,
+ "translate-px": [
+  "--tw-translate-x",
+  "--tw-translate-y",
+  "translate"
+ ],
+ "translate-0.5": [
+  "--tw-translate-x",
+  "--tw-translate-y",
+  "translate"
+ ],
+ "translate-full": [
+  "--tw-translate-x",
+  "--tw-translate-y",
+  "translate"
+ ],
+ "translate-1/2": [
+  "--tw-translate-x",
+  "--tw-translate-y",
+  "translate"
+ ],
+ "translate-3d": [
+  "translate"
+ ],
+ "translate-z-4": [
+  "--tw-translate-z",
+  "translate"
+ ],
+ "translate-z-px": [
+  "--tw-translate-z",
+  "translate"
+ ],
+ "translate-z-1/2": null,
+ "duration-initial": [
+  "--tw-duration"
+ ],
+ "ease-initial": [
+  "--tw-ease"
+ ],
+ "ease-in": [
+  "--tw-ease",
+  "transition-timing-function"
+ ],
+ "leading-none": [
+  "--tw-leading",
+  "line-height"
+ ],
+ "leading-1.5": [
+  "--tw-leading",
+  "line-height"
+ ],
+ "text-sm/13": [
+  "font-size",
+  "line-height"
+ ],
+ "text-sm/1.5": [
+  "font-size",
+  "line-height"
+ ],
+ "text-sm/[1.5]": [
+  "font-size",
+  "line-height"
+ ],
+ "text-sm/(--space-100)": [
+  "font-size",
+  "line-height"
+ ],
+ "text-sm/foo": null,
+ "text-red-500/13": [
+  "color"
+ ],
+ "text-red-500/1.5": [
+  "color"
+ ],
+ "text-red-500/0": [
+  "color"
+ ],
+ "text-red-500/100": [
+  "color"
+ ],
+ "text-red-500/101": [
+  "color"
+ ],
+ "text-red-500/5.5": [
+  "color"
+ ],
+ "text-red-500/5.25": [
+  "color"
+ ],
+ "text-red-500/[5%]": [
+  "color"
+ ],
+ "text-red-500/[0.5]": [
+  "color"
+ ],
+ "text-red-500/[foo]": [
+  "color"
+ ],
+ "text-red-500/foo": null,
+ "text-current/50": [
+  "color"
+ ],
+ "text-inherit/50": [
+  "color"
+ ],
+ "text-transparent/50": [
+  "color"
+ ],
+ "bg-linear-45": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "bg-linear-[45deg]/oklch": null,
+ "-bg-linear-45": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "bg-conic-45": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "bg-radial": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "bg-radial-[at_center]": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "from-red-500": [
+  "--tw-gradient-from",
+  "--tw-gradient-stops"
+ ],
+ "from-red-500/50": [
+  "--tw-gradient-from",
+  "--tw-gradient-stops"
+ ],
+ "from-[13%]": [
+  "--tw-gradient-from-position"
+ ],
+ "via-red-500": [
+  "--tw-gradient-stops",
+  "--tw-gradient-via",
+  "--tw-gradient-via-stops"
+ ],
+ "to-100%": [
+  "--tw-gradient-to-position"
+ ],
+ "shadow-sm/50": [
+  "--tw-shadow",
+  "--tw-shadow-alpha",
+  "box-shadow"
+ ],
+ "shadow-red-500": [
+  "--tw-shadow-color"
+ ],
+ "shadow-[0_1px_red]": [
+  "--tw-shadow",
+  "box-shadow"
+ ],
+ "shadow-[0_1px_red]/50": [
+  "--tw-shadow",
+  "--tw-shadow-alpha",
+  "box-shadow"
+ ],
+ "shadow-(--space-100)": [
+  "--tw-shadow",
+  "box-shadow"
+ ],
+ "shadow-(color:--success-200)": [
+  "--tw-shadow-color"
+ ],
+ "shadow-none/50": null,
+ "inset-shadow-sm/50": [
+  "--tw-inset-shadow",
+  "--tw-inset-shadow-alpha",
+  "box-shadow"
+ ],
+ "drop-shadow-sm": [
+  "--tw-drop-shadow",
+  "--tw-drop-shadow-size",
+  "filter"
+ ],
+ "drop-shadow-sm/50": [
+  "--tw-drop-shadow",
+  "--tw-drop-shadow-alpha",
+  "--tw-drop-shadow-size",
+  "filter"
+ ],
+ "drop-shadow-red-500": [
+  "--tw-drop-shadow",
+  "--tw-drop-shadow-color"
+ ],
+ "text-shadow-sm": [
+  "text-shadow"
+ ],
+ "text-shadow-sm/50": [
+  "--tw-text-shadow-alpha",
+  "text-shadow"
+ ],
+ "ring-red-500/50": [
+  "--tw-ring-color"
+ ],
+ "outline-red-500/50": [
+  "outline-color"
+ ],
+ "border-red-500/50": [
+  "border-color"
+ ],
+ "border-x-red-500/50": [
+  "border-inline-color"
+ ],
+ "border-[3px]/50": null,
+ "border-[red]/50": [
+  "border-color"
+ ],
+ "divide-red-500/50": [
+  ":where(& > :not(:last-child)){border-color}"
+ ],
+ "stroke-red-500/50": [
+  "stroke"
+ ],
+ "fill-red-500/50": [
+  "fill"
+ ],
+ "accent-red-500/50": [
+  "accent-color"
+ ],
+ "caret-red-500/50": [
+  "caret-color"
+ ],
+ "decoration-red-500/50": [
+  "text-decoration-color"
+ ],
+ "decoration-from-font": [
+  "text-decoration-thickness"
+ ],
+ "underline-offset-auto": [
+  "text-underline-offset"
+ ],
+ "font-[13]": [
+  "--tw-font-weight",
+  "font-weight"
+ ],
+ "font-sans": [
+  "font-family"
+ ],
+ "font-stretch-50%": [
+  "font-stretch"
+ ],
+ "font-stretch-13%": null,
+ "font-stretch-condensed": [
+  "font-stretch"
+ ],
+ "mask-linear-45": [
+  "--tw-mask-linear",
+  "--tw-mask-linear-position",
+  "mask-composite",
+  "mask-image"
+ ],
+ "content-none": [
+  "--tw-content",
+  "content"
+ ],
+ "list-image-none": [
+  "list-style-image"
+ ],
+ "bg-[length:10px]": [
+  "background-size"
+ ],
+ "bg-[position:10px]": [
+  "background-position"
+ ],
+ "bg-[image:url(x.png)]": [
+  "background-image"
+ ],
+ "bg-[percentage:10%]": [
+  "background-position"
+ ],
+ "field-sizing-13": null,
+ "-mt-[]": null,
+ "-mt-[_]": null,
+ "bg-red-500/[_]": null,
+ "w-[color:]": null,
+ "w-[foo:]": null,
+ "has-[_]:flex": null,
+ "not-[_]:flex": null,
+ "in-[]:flex": null,
+ "group-has-[]:flex": null,
+ "peer-[_]:flex": null,
+ "supports-[_]:flex": null,
+ "min-[_]:flex": null,
+ "@min-[]:flex": null,
+ "@max-[]:flex": null,
+ "nth-last-[]:flex": null,
+ "content-['✓']": [
+  "--tw-content",
+  "content"
+ ],
+ "content-['é_à']": [
+  "--tw-content",
+  "content"
+ ],
+ "font-['Ünïcode']": [
+  "font-family"
+ ],
+ "[--x:'é']": [
+  "--x"
+ ],
+ "before:content-['•']": [
+  "&::before{--tw-content}",
+  "&::before{content}"
+ ],
+ "é": null,
+ "p-é": null,
+ "é:flex": null,
+ "[&_é]:flex": [
+  "& é{display}"
+ ],
+ "w-[é]": [
+  "width"
+ ],
+ "bg-red-500/[é]": [
+  "background-color"
+ ],
+ "😀": null,
+ "w-[😀]": [
+  "width"
+ ],
+ "text-[10px]/13": [
+  "font-size",
+  "line-height"
+ ],
+ "text-[10px]/none": [
+  "font-size",
+  "line-height"
+ ],
+ "text-[10px]/[1.5]": [
+  "font-size",
+  "line-height"
+ ],
+ "text-[length:var(--inline-x)]/6": [
+  "font-size",
+  "line-height"
+ ],
+ "text-sm/none": [
+  "font-size",
+  "line-height"
+ ],
+ "text-red-500/tight": null,
+ "text-red-500/none": null,
+ "text-red-500/37.5": [
+  "color"
+ ],
+ "text-red-500/5.55": null,
+ "text-red-500/00": null,
+ "text-[red]/50": [
+  "color"
+ ],
+ "text-[red]/tight": null,
+ "text-(--inline-x)/50": [
+  "color"
+ ],
+ "text-(--inline-x)/tight": null,
+ "shadow-red-500/50": [
+  "--tw-shadow-color"
+ ],
+ "shadow-md/50": [
+  "--tw-shadow",
+  "--tw-shadow-alpha",
+  "box-shadow"
+ ],
+ "shadow-md/[0.3]": [
+  "--tw-shadow",
+  "--tw-shadow-alpha",
+  "box-shadow"
+ ],
+ "shadow/50": [
+  "--tw-shadow",
+  "--tw-shadow-alpha",
+  "box-shadow"
+ ],
+ "shadow-[0_1px_2px_red]/50": [
+  "--tw-shadow",
+  "--tw-shadow-alpha",
+  "box-shadow"
+ ],
+ "shadow-(--inline-x)/50": [
+  "--tw-shadow",
+  "--tw-shadow-alpha",
+  "box-shadow"
+ ],
+ "drop-shadow-red-500/50": [
+  "--tw-drop-shadow",
+  "--tw-drop-shadow-color"
+ ],
+ "drop-shadow-md/50": [
+  "--tw-drop-shadow",
+  "--tw-drop-shadow-alpha",
+  "--tw-drop-shadow-size",
+  "filter"
+ ],
+ "drop-shadow/50": [
+  "--tw-drop-shadow",
+  "--tw-drop-shadow-alpha",
+  "--tw-drop-shadow-size",
+  "filter"
+ ],
+ "inset-shadow-red-500/50": [
+  "--tw-inset-shadow-color"
+ ],
+ "text-shadow-red-500/50": [
+  "--tw-text-shadow-color"
+ ],
+ "bg-[size:10px]": [
+  "background-size"
+ ],
+ "bg-[size:var(--inline-x)]": [
+  "background-size"
+ ],
+ "bg-(size:--inline-x)": [
+  "background-size"
+ ],
+ "mask-[size:10px]": [
+  "mask-size"
+ ],
+ "bg-red-500/50": [
+  "background-color"
+ ],
+ "bg-red-500/050": null,
+ "bg-linear-to-r/oklch": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "bg-linear-to-r/[in_oklch]": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "bg-linear-to-r/shorter": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "bg-linear-45/oklch": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "-bg-linear-45/oklch": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "bg-conic/oklch": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "bg-conic-45/oklch": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "bg-radial/oklch": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "bg-radial-[at_top]/oklch": null,
+ "from-13%": [
+  "--tw-gradient-from-position"
+ ],
+ "from-0%": [
+  "--tw-gradient-from-position"
+ ],
+ "from-007%": null,
+ "from-13.5%": null,
+ "from-13%/50": null,
+ "-from-13%": null,
+ "via-13%": [
+  "--tw-gradient-via-position"
+ ],
+ "mask-x-from-13%": [
+  "--tw-mask-left",
+  "--tw-mask-left-from-position",
+  "--tw-mask-linear",
+  "--tw-mask-right",
+  "--tw-mask-right-from-position",
+  "mask-composite",
+  "mask-image"
+ ],
+ "mask-radial-from-13%": [
+  "--tw-mask-radial",
+  "--tw-mask-radial-from-position",
+  "--tw-mask-radial-stops",
+  "mask-composite",
+  "mask-image"
+ ],
+ "mask-linear-to-87%": [
+  "--tw-mask-linear",
+  "--tw-mask-linear-stops",
+  "--tw-mask-linear-to-position",
+  "mask-composite",
+  "mask-image"
+ ],
+ "font-stretch-73%": [
+  "font-stretch"
+ ],
+ "font-stretch-201%": null,
+ "max-w-screen-sm": [
+  "max-width"
+ ],
+ "max-w-screen-2xl": [
+  "max-width"
+ ],
+ "max-w-screen-sm/50": [
+  "max-width"
+ ],
+ "max-w-screen/zz": null,
+ "filter-none": [
+  "filter"
+ ],
+ "backdrop-filter-none": [
+  "-webkit-backdrop-filter",
+  "backdrop-filter"
+ ],
+ "@container/sidebar": [
+  "container-name",
+  "container-type"
+ ],
+ "@container-normal/sidebar": [
+  "container-name",
+  "container-type"
+ ],
+ "@container-[size]/sidebar": [
+  "container-name",
+  "container-type"
+ ],
+ "@container/[x]": [
+  "container-name",
+  "container-type"
+ ],
+ "@container/50": [
+  "container-name",
+  "container-type"
+ ],
+ "@container/a.b": [
+  "container-name",
+  "container-type"
+ ],
+ "[color:red]/50": [
+  "color"
+ ],
+ "[color:red]/50.5": [
+  "color"
+ ],
+ "[color:red]/5.55": null,
+ "[color:red]/00": null,
+ "[color:red]/[0.3]": [
+  "color"
+ ],
+ "[color:red]/foo": null,
+ "[--my_var:1]": [
+  "--my_var"
+ ],
+ "[--my_var:1]/50": [
+  "--my_var"
+ ],
+ "[-x:1]": [
+  "-x"
+ ],
+ "[--:1]": [
+  "--"
+ ],
+ "[Color:red]": null,
+ "[cOLOR:red]": [
+  "cOLOR"
+ ],
+ "w-7/09": null,
+ "w-07/9": null,
+ "w-7/0": [
+  "width"
+ ],
+ "w-0/7": [
+  "width"
+ ],
+ "h-1/007": null,
+ "h-1/50": [
+  "height"
+ ],
+ "h-full/50": null,
+ "aspect-16/09": null,
+ "inset-1/2": [
+  "inset"
+ ],
+ "inset-1/007": null,
+ "stroke-2/50": [
+  "stroke-width"
+ ],
+ "w-[a;b]": null,
+ "w-[(a;b)]": [
+  "width"
+ ],
+ "w-[a}b]": null,
+ "w-[a)b]": null,
+ "w-[a]b]": null,
+ "w-[calc((1px))]": [
+  "width"
+ ],
+ "w-[\\(a]": [
+  "width"
+ ],
+ "[color:red;top:0]": null,
+ "[grid-area:1/2/3/4]": [
+  "grid-area"
+ ],
+ "[aspect-ratio:16/9]": [
+  "aspect-ratio"
+ ],
+ "data-[é]:flex": [
+  "&[data-é]{display}"
+ ],
+ "data-[é=1]:flex": [
+  "&[data-é=\"1\"]{display}"
+ ],
+ "shadow-inherit": [
+  "--tw-shadow-color"
+ ],
+ "shadow-inherit/50": null,
+ "text-shadow-inherit/50": null,
+ "@container-size": null,
+ "@container-size/sidebar": null,
+ "@container-foo": null,
+ "[color:red]/(--inline-x)": [
+  "color"
+ ],
+ "bg-linear-to-r/(--inline-x)": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "bg-linear-to-r/longer": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "bg-linear-to-t/srgb": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "bg-conic/[in_hsl_longer_hue]": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "bg-radial/srgb": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "bg-red-500/0": [
+  "background-color"
+ ],
+ "bg-red-500/100": [
+  "background-color"
+ ],
+ "bg-red-500/0.5": [
+  "background-color"
+ ],
+ "bg-red-500/.5": null,
+ "bg-red-500/1.0": null,
+ "bg-red-500/12.50": null,
+ "bg-red-500/37.25": [
+  "background-color"
+ ],
+ "text-sm/0": [
+  "font-size",
+  "line-height"
+ ],
+ "text-sm/007": null,
+ "text-sm/6.5": [
+  "font-size",
+  "line-height"
+ ],
+ "text-sm/6.3": null,
+ "max-w-screen-md": [
+  "max-width"
+ ],
+ "max-w-screen-foo": null,
+ "min-w-screen-sm": null,
+ "w-screen-sm": null,
+ "font-stretch-49%": null,
+ "font-stretch-200%": [
+  "font-stretch"
+ ],
+ "font-stretch-73%/50": null,
+ "via-13.5%": null,
+ "to-007%": null,
+ "mask-b-from-13%": [
+  "--tw-mask-bottom",
+  "--tw-mask-bottom-from-position",
+  "--tw-mask-linear",
+  "mask-composite",
+  "mask-image"
+ ],
+ "mask-x-to-87%": [
+  "--tw-mask-left",
+  "--tw-mask-left-to-position",
+  "--tw-mask-linear",
+  "--tw-mask-right",
+  "--tw-mask-right-to-position",
+  "mask-composite",
+  "mask-image"
+ ],
+ "w-1/1": [
+  "width"
+ ],
+ "w-0/0": [
+  "width"
+ ],
+ "w-13.5/2": null,
+ "w-1/2.5": null,
+ "[c1:red]": [
+  "c1"
+ ],
+ "[c_x:red]": [
+  "c_x"
+ ],
+ "[grid-area:1/2/3/4]/50": [
+  "grid-area"
+ ],
+ "w-[[a;b]]": [
+  "width"
+ ],
+ "w-['a;b']": [
+  "width"
+ ],
+ "w-[a_;_b]": null,
+ "w-[{a;b}]": null,
+ "[color:(a;b)]": [
+  "color"
+ ],
+ "[color:a}b]": null,
+ "bg-red-500/[a;b]": null,
+ "bg-red-500/[(a;b)]": [
+  "background-color"
+ ],
+ "[&:nth-child(2)]:flex": [
+  "&:nth-child(2){display}"
+ ],
+ "[&(a;b)]:flex": [
+  "&(a;b){display}"
+ ],
+ "[&a;b]:flex": null,
+ "[&a}b]:flex": null,
+ "[&{a}]:flex": null,
+ "[&a{b]:flex": null,
+ "group-[a;b]:flex": null,
+ "supports-[a;b]:flex": null,
+ "supports-[(a;b)]:flex": [
+  "@supports (a;b){display}"
+ ],
+ "aria-[é]:flex": [
+  "&[aria-é]{display}"
+ ],
+ "bg-[bg-size:10px]": [
+  "background-size"
+ ],
+ "bg-[foo:10px]": [
+  "background-color"
+ ],
+ "bg-[foo:red]": [
+  "background-color"
+ ],
+ "w-[foo:10px]": [
+  "width"
+ ],
+ "text-[foo:1px]": [
+  "color"
+ ],
+ "bg-(length:--inline-x)": [
+  "background-size"
+ ],
+ "mask-(size:--inline-x)": [
+  "mask-size"
+ ],
+ "aspect-1.5/2": null,
+ "aspect-16/9.5": null,
+ "aspect-13.3/2": null,
+ "aspect-016/9": null,
+ "aspect-13.25/50": null,
+ "aspect-0/37.5": null,
+ "w-1.5/2": null,
+ "font-[foo:3px]": [
+  "--tw-font-weight",
+  "font-weight"
+ ],
+ "font-(foo:--inline-x)": [
+  "--tw-font-weight",
+  "font-weight"
+ ],
+ "stroke-[length:3px]/50": null,
+ "stroke-(length:--inline-x)/50": null,
+ "stroke-(color:--inline-x)/50": [
+  "stroke"
+ ],
+ "mask-b-from-[color:red]/50": [
+  "--tw-mask-bottom",
+  "--tw-mask-bottom-from-color",
+  "--tw-mask-linear",
+  "mask-composite",
+  "mask-image"
+ ],
+ "bg-[color:red]/50": [
+  "background-color"
+ ],
+ "bg-[length:10px]/50": null,
+ "bg-(color:--inline-x)/50": [
+  "background-color"
+ ],
+ "bg-(length:--inline-x)/50": null,
+ "end": null,
+ "end/50": null,
+ "end-1/2": [
+  "inset-inline-end"
+ ],
+ "end-1": [
+  "inset-inline-end"
+ ],
+ "start": null,
+ "start/50": null,
+ "end/[0.3]": null,
+ "rounded/50": null,
+ "border/50": null,
+ "start/[0.3]": null,
+ "inset-shadow/50": null,
+ "text-shadow/50": null,
+ "ring/50": null,
+ "outline/50": null,
+ "blur/50": null,
+ "w-(foo:--inline-x)": [
+  "width"
+ ],
+ "bg-(foo:--inline-x)": [
+  "background-color"
+ ],
+ "w-(color:--inline-x)": [
+  "width"
+ ],
+ "end-13.25/[0.3]": null,
+ "-start-13.25/[0.3]": null,
+ "end-13.25/(--inline-x)": null,
+ "start-13.25/50": null,
+ "end-4/[0.3]": null,
+ "end-4/50": [
+  "inset-inline-end"
+ ],
+ "-end-4/50": [
+  "inset-inline-end"
+ ],
+ "end-0.5/37": null,
+ "w-4/50": [
+  "width"
+ ],
+ "w-4/[0.3]": null
 }
