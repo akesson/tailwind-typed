@@ -168,11 +168,14 @@ impl<'a> Generator<'a> {
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| format!("can't run node: {e}"))?;
-        child.stdin.take().expect("piped").write_all(input.as_bytes()).map_err(|e| e.to_string())?;
+        let written = child.stdin.take().expect("piped").write_all(input.as_bytes());
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        // First, so that a generator that stopped before it read all of the
+        // input (its own error is printed) is not reported as a broken pipe.
         if !out.status.success() {
             return Err(format!("the generator failed ({flag})"));
         }
+        written.map_err(|e| e.to_string())?;
         serde_json::from_slice(&out.stdout).map_err(|e| format!("unexpected {flag} output: {e}"))
     }
 
