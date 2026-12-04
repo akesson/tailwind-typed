@@ -1,7 +1,7 @@
 //! What a manifest takes from a legacy stylesheet, as text: the manifest
-//! records a hash of it, so the stylesheet can change (comments, a source map,
-//! whitespace, rules for classes Tailwind doesn't have) without making the
-//! manifest stale.
+//! records a hash of it, so the stylesheet can change (a source map, comments
+//! and whitespace between rules, rules for classes Tailwind doesn't have)
+//! without making the manifest stale.
 //!
 //! The generator computes the same text (`legacy-facts.mjs`, which mirrors
 //! this file statement by statement; `tests/fixture/legacy-facts.json` holds
@@ -16,6 +16,8 @@
 //! ```
 //!
 //! `<context>` is the at-rules and rules around it, each followed by `|`.
+//! A class is one that a selector puts on an element, as the generator reads
+//! selectors: not one inside `:not(…)`, and none inside `@keyframes`.
 
 use std::collections::BTreeSet;
 
@@ -43,7 +45,8 @@ fn string_end(t: &[u8], i: usize) -> Option<usize> {
 
 /// `css` without comments and with each run of whitespace as one space (none
 /// at the ends). Strings, unquoted `url(…)` and escaped characters stay as
-/// written. `None` if a string or `url(` doesn't end.
+/// written. `None` if a string or `url(` doesn't end, or for an unquoted URL
+/// with a quote or `(` in it (PostCSS and `statements` would read it differently).
 fn canonical(css: &[u8]) -> Option<Vec<u8>> {
     let n = css.len();
     let mut out = Vec::with_capacity(n);
@@ -85,6 +88,9 @@ fn canonical(css: &[u8]) -> Option<Vec<u8>> {
             } else {
                 let mut k = j;
                 while k < n && css[k] != b')' {
+                    if matches!(css[k], b'"' | b'\'' | b'(') {
+                        return None;
+                    }
                     k += if css[k] == b'\\' { 2 } else { 1 };
                 }
                 if k >= n {
@@ -150,6 +156,11 @@ fn statements(t: &[u8], mut i: usize, depth: usize) -> Option<(Vec<Statement>, u
                 }
                 b'(' => parens += 1,
                 b')' => parens = parens.saturating_sub(1),
+                b'{' if parens == 0 && t[trim(t, start, i).0..].starts_with(b"--") => {
+                    // `--x: { … } …`: the block is part of a custom property's value.
+                    i = statements(t, i + 1, depth + 1)?.1 + 1;
+                    continue;
+                }
                 b';' | b'{' | b'}' if parens == 0 => break,
                 _ => {}
             }
@@ -188,29 +199,64 @@ fn is_name(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b >= 0x80
 }
 
-/// The class names in a selector list, as written (with their escapes).
+/// The class names that a selector list puts on elements, as written (with
+/// their escapes): not those inside `:not(…)` or in a string.
 fn class_names(selectors: &[u8]) -> Vec<&[u8]> {
     let n = selectors.len();
     let mut out = Vec::new();
+    let mut depth = 0usize; // open parentheses
+    let mut not = 0usize; // the depth of the outermost open `:not(`; 0 outside one
     let mut i = 0;
     while i < n {
-        if selectors[i] == b'\\' {
-            i += 2;
-        } else if selectors[i] == b'.' {
-            let mut j = i + 1;
-            while j < n && (selectors[j] == b'\\' || is_name(selectors[j])) {
-                j += if selectors[j] == b'\\' { 2 } else { 1 };
+        match selectors[i] {
+            b'\\' => i += 2,
+            b'"' | b'\'' => i = string_end(selectors, i).unwrap_or(n),
+            b'(' => {
+                depth += 1;
+                if not == 0 && selectors[..i].ends_with(b":not") {
+                    not = depth;
+                }
+                i += 1;
             }
-            let j = j.min(n);
-            if j > i + 1 {
-                out.push(&selectors[i + 1..j]);
+            b')' => {
+                if not == depth {
+                    not = 0;
+                }
+                depth = depth.saturating_sub(1);
+                i += 1;
             }
-            i = j.max(i + 1);
-        } else {
-            i += 1;
+            b'.' => {
+                let mut j = i + 1;
+                while j < n && (selectors[j] == b'\\' || is_name(selectors[j])) {
+                    j += if selectors[j] == b'\\' { 2 } else { 1 };
+                }
+                let j = j.min(n);
+                if j > i + 1 && not == 0 {
+                    out.push(&selectors[i + 1..j]);
+                }
+                i = j.max(i + 1);
+            }
+            _ => i += 1,
         }
     }
     out
+}
+
+/// Whether `at_rule` (as in a context) is `@keyframes`, with or without a
+/// vendor prefix: the generator's `/^@(-\w+-)?keyframes/`.
+fn is_keyframes(at_rule: &[u8]) -> bool {
+    let Some(name) = at_rule.strip_prefix(b"@") else { return false };
+    let name = match name.strip_prefix(b"-") {
+        Some(rest) => {
+            let word = rest.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+            match rest.get(word) {
+                Some(b'-') if word > 0 => &rest[word + 1..],
+                _ => return false,
+            }
+        }
+        None => name,
+    };
+    name.starts_with(b"keyframes")
 }
 
 struct Facts<'a, S, C> {
@@ -240,19 +286,13 @@ impl<'a, S: Fn(&str) -> bool, C: Fn(&str) -> bool> Facts<'a, S, C> {
         let t = self.t;
         for s in statements {
             let text = &t[s.start..s.end];
-            let custom = text.starts_with(b"--");
             let Some((open, close, inside)) = &s.block else {
-                if custom {
+                if text.starts_with(b"--") {
                     self.record(b"var", context, &[text]);
                 }
                 continue;
             };
-            if custom {
-                // `--x: { … }`: a custom property whose value is a block.
-                self.record(b"var", context, &[&t[s.start..=*close]]);
-                continue;
-            }
-            if !text.starts_with(b"@") {
+            if !text.starts_with(b"@") && !context.iter().any(|c| is_keyframes(c)) {
                 let mut kept = false;
                 for name in class_names(text) {
                     // An escaped or non-ASCII name is not looked up: it counts.

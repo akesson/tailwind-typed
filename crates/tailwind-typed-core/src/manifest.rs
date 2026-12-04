@@ -3,7 +3,10 @@
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const MANIFEST_VERSION: u32 = 3;
+pub const MANIFEST_VERSION: u32 = 4;
+/// The oldest format version read: version 3 is version 4 without `legacy`
+/// and `shared_classes` (a legacy stylesheet is in `inputs`, by its bytes).
+const OLDEST_MANIFEST_VERSION: u32 = 3;
 
 /// The manifest's default file name.
 pub const MANIFEST_FILE: &str = "tw-manifest.json";
@@ -162,7 +165,7 @@ impl Manifest {
             Ok(m) => m.version,
             Err(_) => serde_json::from_str::<Version>(json).map_or(MANIFEST_VERSION, |v| v.version),
         };
-        if version != MANIFEST_VERSION {
+        if !(OLDEST_MANIFEST_VERSION..=MANIFEST_VERSION).contains(&version) {
             return Err(format!(
                 "tw-manifest.json has format version {version}, this tailwind-typed reads version {MANIFEST_VERSION}; \
                  regenerate it with `cargo tw manifest` from the same tailwind-typed release"

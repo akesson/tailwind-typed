@@ -25,10 +25,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import { contentHash, legacyFacts } from './legacy-facts.mjs'
+import { canonical, contentHash, legacyFacts } from './legacy-facts.mjs'
 
 const require = createRequire(import.meta.url)
-const MANIFEST_VERSION = 3
+const MANIFEST_VERSION = 4
 
 const args = process.argv.slice(2)
 const flags = new Set(args.filter((a) => a.startsWith('--')))
@@ -204,20 +204,24 @@ const localVars = new Set()
 const readVars = new Set() // custom properties some legacy rule reads with var()
 const legacySimple = new Map() // class -> Map(prop -> {value, important})
 const legacyOther = new Map() // class -> [{selector, decls}] for every other selector that matches elements with it
+// Legacy text as the manifest quotes and compares it: whitespace and comments
+// as the hash of the stylesheet reads them (section 5), so that a change the
+// hash doesn't see changes nothing here.
+const flat = (text) => canonical(text) ?? text
 for (const file of legacyFiles) {
   // `map: false`: a source map in the stylesheet (or the one it names) is not read.
   const root = postcss.parse(fs.readFileSync(file, 'utf8'), { from: file, map: false })
-  root.walkDecls((d) => { for (const [, v] of d.value.matchAll(/var\(\s*(--[\w-]+)/g)) readVars.add(v) })
+  root.walkDecls((d) => { for (const [, v] of flat(d.value).matchAll(/var\(\s*(--[\w-]+)/g)) readVars.add(v) })
   root.walkRules((rule) => {
     const ctx = []
     for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
-      if (p.type === 'atrule') ctx.unshift(`@${p.name} ${p.params}`)
-      if (p.type === 'rule') ctx.unshift(p.selector)
+      if (p.type === 'atrule') ctx.unshift(flat(`@${p.name} ${p.params}`))
+      if (p.type === 'rule') ctx.unshift(flat(p.selector))
     }
     if (ctx.some((c) => /^@(-\w+-)?keyframes/.test(c))) return
     for (const sel of rule.selectors) {
       if (ctx.length === 0 && sel.trim() === ':root') {
-        rule.walkDecls(/^--/, (d) => { vars[d.prop] ??= d.value.replace(/\s+/g, ' ') })
+        rule.walkDecls(/^--/, (d) => { vars[d.prop] ??= flat(d.value) })
         continue
       }
       // Set somewhere other than :root (`.progress { --size: … }`): defined,
@@ -227,7 +231,7 @@ for (const file of legacyFiles) {
       const nodes = ast.nodes[0]?.nodes ?? []
       const simple = ctx.length === 0 && nodes.length === 1 && nodes[0].type === 'class'
       const ruleDecls = new Map()
-      rule.each((d) => { if (d.type === 'decl') ruleDecls.set(d.prop, { value: d.value, important: !!d.important }) })
+      rule.each((d) => { if (d.type === 'decl') ruleDecls.set(d.prop, { value: flat(d.value), important: !!d.important }) })
       const positive = new Set()
       ast.walkClasses((c) => {
         // `.card:not(.bg-transparent)` doesn't match elements with the class
@@ -241,7 +245,7 @@ for (const file of legacyFiles) {
           legacySimple.set(cls, m)
         } else {
           const list = legacyOther.get(cls) ?? []
-          list.push({ selector: [...ctx, sel.trim()].join(' → '), decls: ruleDecls })
+          list.push({ selector: [...ctx, flat(sel)].join(' → '), decls: ruleDecls })
           legacyOther.set(cls, list)
         }
       }
@@ -643,9 +647,10 @@ const legacy = {}
   const allNames = config.allow_legacy_classes != null && config.allow_legacy_classes !== false
   const seen = new Set()
   for (const file of legacyFiles) {
+    // Read first: a stylesheet that is skipped has shared classes too.
+    const facts = legacyFacts(fs.readFileSync(file), (n) => shared.has(n) && !!seen.add(n), (n) => allNames || mayBeClass(n))
     // A stylesheet Tailwind reads too is an input: its bytes count.
     if (!tracked(file) || inputs.has(file)) continue
-    const facts = legacyFacts(fs.readFileSync(file), (n) => shared.has(n) && !!seen.add(n), (n) => allNames || mayBeClass(n))
     if (facts === null) inputs.add(file)
     else legacy[relToManifest(file)] = contentHash(facts)
   }

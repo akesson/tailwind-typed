@@ -1,7 +1,7 @@
 // What a manifest takes from a legacy stylesheet, as text: the manifest
-// records a hash of it, so the stylesheet can change (comments, a source map,
-// whitespace, rules for classes Tailwind doesn't have) without making the
-// manifest stale.
+// records a hash of it, so the stylesheet can change (a source map, comments
+// and whitespace between rules, rules for classes Tailwind doesn't have)
+// without making the manifest stale.
 //
 // The macro computes the same text: this file mirrors tailwind-typed-core's
 // `legacy.rs` statement by statement (see there for the format), and
@@ -26,8 +26,9 @@ function stringEnd(t, i) {
 
 // `css` without comments and with each run of whitespace as one space (none
 // at the ends). Strings, unquoted `url(…)` and escaped characters stay as
-// written. `null` if a string or `url(` doesn't end.
-function canonical(css) {
+// written. `null` if a string or `url(` doesn't end, or for an unquoted URL
+// with a quote or `(` in it (PostCSS and `statements` would read it differently).
+export function canonical(css) {
   const n = css.length
   const out = []
   let space = false
@@ -64,7 +65,10 @@ function canonical(css) {
         i = j
       } else {
         let k = j
-        while (k < n && css[k] !== ')') k += css[k] === '\\' ? 2 : 1
+        while (k < n && css[k] !== ')') {
+          if (css[k] === '"' || css[k] === "'" || css[k] === '(') return null
+          k += css[k] === '\\' ? 2 : 1
+        }
         if (k >= n) return null
         out.push(css.slice(j, k + 1))
         i = k + 1
@@ -109,7 +113,13 @@ function statements(t, i, depth) {
       }
       if (c === '(') parens += 1
       else if (c === ')') parens = Math.max(parens - 1, 0)
-      else if ((c === ';' || c === '{' || c === '}') && parens === 0) break
+      else if (c === '{' && parens === 0 && t.startsWith('--', trim(t, start, i)[0])) {
+        // `--x: { … } …`: the block is part of a custom property's value.
+        const found = statements(t, i + 1, depth + 1)
+        if (found === null) return null
+        i = found[1] + 1
+        continue
+      } else if ((c === ';' || c === '{' || c === '}') && parens === 0) break
       i += 1
     }
     if (i >= n) {
@@ -137,19 +147,34 @@ function statements(t, i, depth) {
 
 const isName = (c) => /[A-Za-z0-9_-]/.test(c) || c.charCodeAt(0) >= 0x80
 
-// The class names in a selector list, as written (with their escapes).
+// The class names that a selector list puts on elements, as written (with
+// their escapes): not those inside `:not(…)` or in a string.
 function classNames(selectors) {
   const n = selectors.length
   const out = []
+  let depth = 0 // open parentheses
+  let not = 0 // the depth of the outermost open `:not(`; 0 outside one
   let i = 0
   while (i < n) {
-    if (selectors[i] === '\\') {
+    const c = selectors[i]
+    if (c === '\\') {
       i += 2
-    } else if (selectors[i] === '.') {
+    } else if (c === '"' || c === "'") {
+      const end = stringEnd(selectors, i)
+      i = end < 0 ? n : end
+    } else if (c === '(') {
+      depth += 1
+      if (not === 0 && selectors.endsWith(':not', i)) not = depth
+      i += 1
+    } else if (c === ')') {
+      if (not === depth) not = 0
+      depth = Math.max(depth - 1, 0)
+      i += 1
+    } else if (c === '.') {
       let j = i + 1
       while (j < n && (selectors[j] === '\\' || isName(selectors[j]))) j += selectors[j] === '\\' ? 2 : 1
       j = Math.min(j, n)
-      if (j > i + 1) out.push(selectors.slice(i + 1, j))
+      if (j > i + 1 && not === 0) out.push(selectors.slice(i + 1, j))
       i = Math.max(j, i + 1)
     } else {
       i += 1
@@ -157,6 +182,9 @@ function classNames(selectors) {
   }
   return out
 }
+
+// Whether `atRule` (as in a context) is `@keyframes`, with or without a vendor prefix.
+const isKeyframes = (atRule) => /^@(-\w+-)?keyframes/.test(atRule)
 
 // The custom properties that canonical text reads with `var(…)`.
 function reads(t) {
@@ -195,17 +223,11 @@ export function legacyFacts(css, shared, candidate) {
   const walk = (list, context) => {
     for (const s of list) {
       const text = t.slice(s.start, s.end)
-      const custom = text.startsWith('--')
       if (s.inside === undefined) {
-        if (custom) record('var', context, text)
+        if (text.startsWith('--')) record('var', context, text)
         continue
       }
-      if (custom) {
-        // `--x: { … }`: a custom property whose value is a block.
-        record('var', context, t.slice(s.start, s.close + 1))
-        continue
-      }
-      if (!text.startsWith('@')) {
+      if (!text.startsWith('@') && !context.some(isKeyframes)) {
         let kept = false
         for (const name of classNames(text)) {
           // An escaped or non-ASCII name is not looked up: it counts.

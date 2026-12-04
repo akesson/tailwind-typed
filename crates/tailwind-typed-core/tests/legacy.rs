@@ -60,6 +60,8 @@ fn a_legacy_stylesheet_is_tracked_by_what_the_manifest_takes_from_it() {
     assert!(stale_after("var", |css| css.replace("--space-100: 0.25rem", "--space-100: 0.5rem")));
     assert!(stale_after("local", |css| css + ".sidebar { --width: 10rem }\n"));
     assert!(stale_after("read", |css| css + ".sidebar { width: var(--overflow) }\n"));
+    // A class that was only inside `:not()` gets a rule.
+    assert!(stale_after("negated", |css| css + ".bg-transparent { background-color: red !important; }\n"));
     // A new class that Tailwind may have (`text` is a root), whatever its rule says.
     assert!(stale_after("candidate", |css| css + ".text-muted { color: gray }\n"));
     // A stylesheet that can't be read.
@@ -77,4 +79,17 @@ fn every_class_name_counts_when_legacy_classes_are_allowed() {
     m.config.as_mut().unwrap().fields.insert("allow_legacy_classes".into(), true.into());
     assert_ne!(with(&m, ""), with(&m, ".card__title { padding: 4px }"));
     assert_eq!(with(&m, ""), with(&m, ".card { padding: 4px }"));
+}
+
+/// A manifest of the format before `legacy` is read as it is (its legacy
+/// stylesheet is an input); one of a later format is refused.
+#[test]
+fn the_previous_manifest_format_is_read() {
+    let json = std::fs::read_to_string(format!("{FIXTURE}/tw-manifest.json")).unwrap();
+    assert!(json.contains("\"version\": 4,"));
+    assert!(Manifest::from_json(&json.replacen("\"version\": 4,", "\"version\": 3,", 1)).is_ok());
+    for other in [2, 5] {
+        let error = Manifest::from_json(&json.replacen("\"version\": 4,", &format!("\"version\": {other},"), 1));
+        assert!(error.is_err_and(|e| e.contains(&format!("format version {other}"))));
+    }
 }

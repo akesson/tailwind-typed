@@ -1,5 +1,5 @@
 {
-"version": 3,
+"version": 4,
 "generator": "tailwind-typed/generator/tw-manifest.mjs",
 "tailwind": "4.1.5",
 "bans": {
@@ -20132,6 +20132,6 @@
   "tailwind.css": "06bcb913"
 },
 "legacy": {
-  "legacy.css": "da07b091"
+  "legacy.css": "bf739dcd"
 }
 }

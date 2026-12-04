@@ -189,15 +189,17 @@ to it leave the manifest fresh:
 ```css
 .card__title { padding: 8px }      /* was 4px: not stale, Tailwind has no `card__title` */
 .flex { display: inline-flex }     /* was flex: stale, Tailwind has `flex` too */
-/*# sourceMappingURL=… */          /* a comment: never stale */
+/*# sourceMappingURL=… */          /* a comment after the rules: not stale */
 ```
 
 What counts: the rules of the classes Tailwind has too, every custom property declaration, which
 custom properties are read with `var()`, and the names of the classes Tailwind could have (a new
 `.text-muted` makes the manifest stale, since `text-` starts Tailwind classes; with
-`allow_legacy_classes`, any new class does). Comments and whitespace don't count, so a dev build of
-the stylesheet with a source map and a release build without one are the same. A stylesheet that
-Tailwind's input imports as well, or one with an unclosed block or string, is hashed by its bytes.
+`allow_legacy_classes`, any new class does). A comment or a run of whitespace reads as one space,
+and as none around a rule, so a dev build of the stylesheet with a source map and a release build
+without one are the same. A minified build is not: `display:flex` is not `display: flex`. A
+stylesheet that Tailwind's input imports as well, or one with an unclosed block or string, is
+hashed by its bytes.
 
 `tests/exact.rs` compares the macro's answers against real Tailwind for 21,408 utilities (the class
 strings of a real app, anonymized, plus every root × value shape, including roots new in 4.3) and

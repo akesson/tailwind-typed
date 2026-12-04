@@ -1163,7 +1163,7 @@ enum Versions {
 }
 
 /// A version's release line: `major`, or `0.minor` before 1.0. Versions of
-/// one line are compatible (they read the same manifest).
+/// one line are compatible (the newer reads the manifest of the older).
 fn release_line(version: &str) -> (&str, &str) {
     let mut parts = version.split('.');
     let major = parts.next().unwrap_or_default();
