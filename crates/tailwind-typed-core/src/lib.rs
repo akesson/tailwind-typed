@@ -4,6 +4,7 @@
 mod check;
 mod datatype;
 pub mod format;
+pub mod legacy;
 mod manifest;
 pub mod project;
 #[cfg(feature = "syn")]

@@ -25,9 +25,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import { canonical, contentHash, legacyFacts } from './legacy-facts.mjs'
 
 const require = createRequire(import.meta.url)
-const MANIFEST_VERSION = 3
+const MANIFEST_VERSION = 4
 
 const args = process.argv.slice(2)
 const flags = new Set(args.filter((a) => a.startsWith('--')))
@@ -65,11 +66,15 @@ const outPath = resolvePath(config.manifest ?? 'tw-manifest.json')
 // lists the checked classes, which never changes what the manifest says.
 const inputs = new Set()
 const inlinePath = config.inline ? resolvePath(config.inline) : null
+const tracked = (abs) => !abs.split(path.sep).includes('node_modules') && abs !== inlinePath
 const track = (file) => {
   const abs = path.resolve(file)
-  if (!abs.split(path.sep).includes('node_modules') && abs !== inlinePath) inputs.add(abs)
+  if (tracked(abs)) inputs.add(abs)
 }
 track(inputPath)
+// The legacy stylesheets are tracked by what the manifest takes from them
+// (legacy-facts.mjs), not by their bytes: see `legacy` in the manifest.
+const legacyFiles = (config.legacy ?? []).map((file) => path.resolve(resolvePath(file)))
 // The config fields the manifest is derived from (`lint` or `inline` don't
 // change it), recorded as they are; the macro compares them with the config.
 const CONFIG_FIELDS = ['input', 'legacy', 'bans', 'extra_vars', 'allow_collisions', 'allow_legacy_classes', 'tailwind_version']
@@ -199,20 +204,24 @@ const localVars = new Set()
 const readVars = new Set() // custom properties some legacy rule reads with var()
 const legacySimple = new Map() // class -> Map(prop -> {value, important})
 const legacyOther = new Map() // class -> [{selector, decls}] for every other selector that matches elements with it
-for (const file of config.legacy ?? []) {
-  track(resolvePath(file))
-  const root = postcss.parse(fs.readFileSync(resolvePath(file), 'utf8'), { from: file })
-  root.walkDecls((d) => { for (const [, v] of d.value.matchAll(/var\(\s*(--[\w-]+)/g)) readVars.add(v) })
+// Legacy text as the manifest quotes and compares it: whitespace and comments
+// as the hash of the stylesheet reads them (section 5), so that a change the
+// hash doesn't see changes nothing here.
+const flat = (text) => canonical(text) ?? text
+for (const file of legacyFiles) {
+  // `map: false`: a source map in the stylesheet (or the one it names) is not read.
+  const root = postcss.parse(fs.readFileSync(file, 'utf8'), { from: file, map: false })
+  root.walkDecls((d) => { for (const [, v] of flat(d.value).matchAll(/var\(\s*(--[\w-]+)/g)) readVars.add(v) })
   root.walkRules((rule) => {
     const ctx = []
     for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
-      if (p.type === 'atrule') ctx.unshift(`@${p.name} ${p.params}`)
-      if (p.type === 'rule') ctx.unshift(p.selector)
+      if (p.type === 'atrule') ctx.unshift(flat(`@${p.name} ${p.params}`))
+      if (p.type === 'rule') ctx.unshift(flat(p.selector))
     }
     if (ctx.some((c) => /^@(-\w+-)?keyframes/.test(c))) return
     for (const sel of rule.selectors) {
       if (ctx.length === 0 && sel.trim() === ':root') {
-        rule.walkDecls(/^--/, (d) => { vars[d.prop] ??= d.value.replace(/\s+/g, ' ') })
+        rule.walkDecls(/^--/, (d) => { vars[d.prop] ??= flat(d.value) })
         continue
       }
       // Set somewhere other than :root (`.progress { --size: … }`): defined,
@@ -222,7 +231,7 @@ for (const file of config.legacy ?? []) {
       const nodes = ast.nodes[0]?.nodes ?? []
       const simple = ctx.length === 0 && nodes.length === 1 && nodes[0].type === 'class'
       const ruleDecls = new Map()
-      rule.each((d) => { if (d.type === 'decl') ruleDecls.set(d.prop, { value: d.value, important: !!d.important }) })
+      rule.each((d) => { if (d.type === 'decl') ruleDecls.set(d.prop, { value: flat(d.value), important: !!d.important }) })
       const positive = new Set()
       ast.walkClasses((c) => {
         // `.card:not(.bg-transparent)` doesn't match elements with the class
@@ -236,7 +245,7 @@ for (const file of config.legacy ?? []) {
           legacySimple.set(cls, m)
         } else {
           const list = legacyOther.get(cls) ?? []
-          list.push({ selector: [...ctx, sel.trim()].join(' → '), decls: ruleDecls })
+          list.push({ selector: [...ctx, flat(sel)].join(' → '), decls: ruleDecls })
           legacyOther.set(cls, list)
         }
       }
@@ -555,9 +564,11 @@ function emittedBy(cls) {
 }
 
 const showDecl = (prop, d) => `${prop}: ${d.value}${d.important ? ' !important' : ''}`
+const sharedClasses = [] // the legacy classes Tailwind has too
 for (const cls of legacyClasses) {
   const tw = decls(cls)
   if (!tw) continue
+  sharedClasses.push(cls)
   const twTop = tw.filter((d) => d.key === d.prop)
   const simple = legacySimple.get(cls) ?? new Map()
   const localOf = (m) => Object.fromEntries([...m].filter(([p]) => p.startsWith('--')).map(([p, l]) => [p, l.value]))
@@ -614,6 +625,43 @@ for (const cls of legacyClasses) {
 }
 
 // ---------------------------------------------------------------------------
+// 5. What the manifest took from each legacy stylesheet, as a hash: the rules
+// of the classes Tailwind has too, the custom properties, and the names of the
+// classes Tailwind may have (every class, when `tw!` accepts legacy classes).
+// Other changes to the stylesheet (a source map, a rule for another class)
+// leave the manifest as it is.
+
+// Whether `name` could be a class Tailwind generates: a listed class, or one
+// that starts with a functional root. As tailwind-typed-core's `may_be_class`.
+function mayBeClass(name) {
+  const base = name.replace(/^-/, '')
+  if (Object.hasOwn(classes, name) || Object.hasOwn(functional, base)) return true
+  for (let i = base.indexOf('-'); i >= 0; i = base.indexOf('-', i + 1)) {
+    if (Object.hasOwn(functional, base.slice(0, i))) return true
+  }
+  return false
+}
+const legacy = {}
+{
+  const shared = new Set(sharedClasses)
+  const allNames = config.allow_legacy_classes != null && config.allow_legacy_classes !== false
+  const seen = new Set()
+  for (const file of legacyFiles) {
+    // Read first: a stylesheet that is skipped has shared classes too.
+    const facts = legacyFacts(fs.readFileSync(file), (n) => shared.has(n) && !!seen.add(n), (n) => allNames || mayBeClass(n))
+    // A stylesheet Tailwind reads too is an input: its bytes count.
+    if (!tracked(file) || inputs.has(file)) continue
+    if (facts === null) inputs.add(file)
+    else legacy[relToManifest(file)] = contentHash(facts)
+  }
+  // Every shared class that is written without escapes must have been seen
+  // in a rule's selectors. Otherwise the stylesheets aren't read as PostCSS
+  // read them, and only their bytes can tell a change.
+  if (sharedClasses.some((c) => /^-?[A-Za-z_][\w-]*$/.test(c) && !seen.has(c))) {
+    for (const file of legacyFiles) if (tracked(file)) inputs.add(file)
+    for (const file of Object.keys(legacy)) delete legacy[file]
+  }
+}
 
 const manifest = {
   version: MANIFEST_VERSION,
@@ -636,12 +684,16 @@ const manifest = {
   emission,
   // Legacy classes accepted in tw! literals (`"allow_legacy_classes": true`), when Tailwind doesn't know them.
   legacy_classes: config.allow_legacy_classes ? legacyClasses.filter((c) => classes[c] === undefined) : [],
+  // The legacy classes Tailwind has too: a change to their rules changes the manifest.
+  shared_classes: sharedClasses,
   // The config (relative to the manifest) and its fields the manifest is derived from (null when unset).
   config: { path: relToManifest(configPath), fields: Object.fromEntries(CONFIG_FIELDS.map((k) => [k, config[k] ?? null])) },
   // Project files this manifest is derived from (relative to the manifest, `/`-separated) → content hash.
   // The macro reports a stale manifest when one of them (or a config field above) changed.
-  inputs: Object.fromEntries([...inputs].map((f) => [relToManifest(f), contentHash(f)])
+  inputs: Object.fromEntries([...inputs].map((f) => [relToManifest(f), contentHash(fs.readFileSync(f))])
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+  // Legacy stylesheets (relative to the manifest) → hash of what the manifest takes from them (section 5).
+  legacy,
 }
 const out = stringify(manifest)
 if (flags.has('--wrap')) await emit(JSON.stringify(collisions) + '\n')
@@ -697,18 +749,6 @@ function stringify(m) {
     return `${key}: ${JSON.stringify(v)}`
   })
   return `{\n${entries.join(',\n')}\n}\n`
-}
-
-// FNV-1a (32 bit) of the file with CRLF as LF, as hex: the macro computes the same
-// (tailwind-typed-core `content_hash`), so a checkout with other line endings isn't stale.
-function contentHash(file) {
-  let h = 0x811c9dc5
-  const b = fs.readFileSync(file)
-  for (let i = 0; i < b.length; i++) {
-    if (b[i] === 13 && b[i + 1] === 10) continue
-    h = Math.imul(h ^ b[i], 0x01000193) >>> 0
-  }
-  return h.toString(16).padStart(8, '0')
 }
 
 // Writes `s` and exits once it is flushed: a pipe on macOS is written

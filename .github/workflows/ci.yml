@@ -80,6 +80,8 @@ jobs:
           diff -q $F/exact.json /tmp/exact.json
       - name: A build that would read the manifest or the config is refused
         run: node crates/cargo-tw/generator/scan.test.mjs
+      - name: The generator reads a legacy stylesheet as the macro does
+        run: node crates/cargo-tw/generator/legacy-facts.test.mjs
 
   # The checker against other Tailwind versions a project can pin (`tailwind_version`):
   # a manifest and real answers generated with that version, compared by tests/exact.rs.

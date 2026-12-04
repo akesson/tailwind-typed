@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use crate::at;
 
 const SCRIPT: &str = include_str!("../generator/tw-manifest.mjs");
+const LEGACY_FACTS: &str = include_str!("../generator/legacy-facts.mjs");
 const PACKAGE: &str = include_str!("../generator/package.json");
 const LOCK: &str = include_str!("../generator/package-lock.json");
 
@@ -29,7 +30,7 @@ fn configured_version(config: &Path) -> Result<Option<String>, String> {
 /// another version, `package.json` with `tailwindcss` and `@tailwindcss/oxide`
 /// set to it, resolved by npm.
 fn files(version: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
-    let mut files = vec![("tw-manifest.mjs", SCRIPT.to_string())];
+    let mut files = vec![("tw-manifest.mjs", SCRIPT.to_string()), ("legacy-facts.mjs", LEGACY_FACTS.to_string())];
     match version {
         Some(v) if v != pinned_version() => {
             if !v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')) {
