@@ -37,10 +37,17 @@ const MANIFEST_VERSION = 4
 
 const args = process.argv.slice(2)
 const flags = new Set(args.filter((a) => a.startsWith('--')))
+// A flag that isn't one of these would be a full run, which writes the manifest.
+const FLAGS = ['--check', '--report', '--resolve', '--order', '--wrap', '--legacy-classes']
+for (const flag of flags) if (!FLAGS.includes(flag)) fail(`unknown flag ${flag}`)
 const configPath = path.resolve(args.find((a) => !a.startsWith('--')) ?? 'tailwind-typed.json')
 const configDir = path.dirname(configPath)
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
-const resolvePath = (p) => path.resolve(configDir, p.replace(/^~(?=\/)/, process.env.HOME))
+const resolvePath = (p) => {
+  if (!p.startsWith('~/')) return path.resolve(configDir, p)
+  if (!process.env.HOME) fail(`"${p}" is under the home directory, but HOME is not set`)
+  return path.resolve(process.env.HOME, p.slice(2))
+}
 
 const twVersion = JSON.parse(fs.readFileSync(require.resolve('tailwindcss/package.json'), 'utf8')).version
 if (config.tailwind_version && config.tailwind_version !== twVersion) {
