@@ -113,9 +113,16 @@ pub fn resolve_config(config: &Path) -> Result<Vec<(PathBuf, serde_json::Value)>
 /// `"manifest"` relative to the config, as the generator reads it (`~/…` is
 /// under the home directory), or `tw-manifest.json` next to the config.
 pub fn manifest_path(config: &Path, cfg: &serde_json::Value) -> PathBuf {
+    config_path(config, cfg.get("manifest").and_then(|v| v.as_str()).unwrap_or(MANIFEST_FILE))
+}
+
+/// The file a path in `config` names (`"manifest"`, `"input"`, `"inline"`),
+/// as the generator reads it: relative to the config, or `~/…` under the
+/// home directory. Without `HOME` the generator stops; here `~` is then a
+/// directory next to the config, which nothing creates.
+pub fn config_path(config: &Path, rel: &str) -> PathBuf {
     let dir = config.parent().unwrap_or(Path::new(""));
-    let rel = cfg.get("manifest").and_then(|v| v.as_str()).unwrap_or(MANIFEST_FILE);
-    match (rel.strip_prefix("~/"), std::env::var_os("HOME")) {
+    match (rel.strip_prefix("~/"), std::env::var_os("HOME").filter(|home| !home.is_empty())) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => normalize(&dir.join(rel)),
     }
