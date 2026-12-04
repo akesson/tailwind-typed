@@ -122,7 +122,7 @@ fn the_digests_file_changes_only_with_what_the_manifest_takes() {
         // By the link, by the config and by its directory.
         write_legacy_digests(dir.join("app"), &ours).unwrap();
         write_legacy_digests(dir.join("tailwind-typed.json"), &ours).unwrap();
-        write_legacy_digests(&dir, &[dir.join("app/../legacy.css")]).unwrap();
+        assert_eq!(write_legacy_digests(&dir, &[dir.join("app/../legacy.css")]).unwrap(), [path.clone()]);
         (std::fs::read_to_string(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap())
     };
 
@@ -156,7 +156,7 @@ fn the_digests_file_changes_only_with_what_the_manifest_takes() {
     // No manifest, no file.
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_file(dir.join("tw-manifest.json")).unwrap();
-    write_legacy_digests(&dir, &ours).unwrap();
+    assert_eq!(write_legacy_digests(&dir, &ours).unwrap(), [] as [std::path::PathBuf; 0]);
     assert!(!path.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }

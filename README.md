@@ -209,7 +209,10 @@ stylesheet, let it say when an edit matters, right after writing it:
 // build.rs of the crate that writes the legacy stylesheet, with
 // `tailwind-typed-core` among its [build-dependencies]
 std::fs::write("gen/index.css", css)?;
-tailwind_typed_core::project::write_legacy_digests("../tailwind-typed.json", &["gen/index.css"])?;
+for file in tailwind_typed_core::project::write_legacy_digests("../tailwind-typed.json", &["gen/index.css"])? {
+    // With the script's other `rerun-if-changed` lines: a deleted file comes back at the next build.
+    println!("cargo::rerun-if-changed={}", file.display());
+}
 ```
 
 This keeps a `tw-manifest.json.legacy` next to the manifest: the hash above for each stylesheet the
@@ -219,7 +222,8 @@ rebuilds none of them, the `.flex` edit all of them (with the stale error). A le
 no call names (one edited by hand) is followed by its bytes as before. The file is a build output,
 so keep it out of git. Once it names a stylesheet it has to be kept: an edit to that stylesheet that
 `write_legacy_digests` isn't called after is not seen until something else rebuilds the crate.
-Delete the file to go back.
+Delete the file to go back. The build in which the file first appears (or comes back) rebuilds the
+`tw!` crates once more.
 
 Either way, a crate that doesn't depend on the one with the build script may be compiled before
 the script has run, and then meets the new stylesheet at the next build.

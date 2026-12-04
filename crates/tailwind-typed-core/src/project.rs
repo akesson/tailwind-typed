@@ -165,14 +165,22 @@ pub fn projects_of(dir: &Path) -> Result<Vec<Project>, String> {
 ///
 /// A project without a manifest yet gets no file. A stylesheet that is not a
 /// legacy stylesheet of any of the manifests is an error.
-pub fn write_legacy_digests<S: AsRef<Path>>(config: impl AsRef<Path>, stylesheets: &[S]) -> Result<(), String> {
+///
+/// Returns the files, as they are after the call. A build script that says
+/// when to run again (`cargo::rerun-if-changed`) should say so for each of
+/// them too, or a file that was deleted only comes back when a stylesheet is
+/// next written.
+pub fn write_legacy_digests<S: AsRef<Path>>(
+    config: impl AsRef<Path>,
+    stylesheets: &[S],
+) -> Result<Vec<PathBuf>, String> {
     let config = config.as_ref();
     let config = if config.is_dir() { config.join(CONFIG_FILE) } else { config.to_path_buf() };
     // Symlinks followed where the files exist, `..` taken out where they don't.
     let place = |p: &Path| p.canonicalize().or_else(|_| std::path::absolute(p).map(|p| normalize(&p)));
     let same = |a: &Path, b: &Path| matches!((place(a), place(b)), (Ok(a), Ok(b)) if a == b);
     let mut named = vec![false; stylesheets.len()];
-    let mut manifests = Vec::new();
+    let (mut manifests, mut files) = (Vec::new(), Vec::new());
     for (project, cfg) in resolve_config(&config)? {
         let manifest_path = manifest_path(&project, &cfg);
         let Ok(json) = std::fs::read_to_string(&manifest_path) else {
@@ -201,7 +209,10 @@ pub fn write_legacy_digests<S: AsRef<Path>>(config: impl AsRef<Path>, stylesheet
         // Windows, and whoever reads half of it finds fewer stylesheets named,
         // which are then followed by their bytes.
         if now != before {
-            std::fs::write(&path, now).map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::write(&path, &now).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        if !now.is_empty() {
+            files.push(path);
         }
         manifests.push(manifest_path);
     }
@@ -211,7 +222,7 @@ pub fn write_legacy_digests<S: AsRef<Path>>(config: impl AsRef<Path>, stylesheet
             stylesheets[i].as_ref().display(),
             manifests.iter().map(|m| m.display().to_string()).collect::<Vec<_>>().join(", ")
         )),
-        None => Ok(()),
+        None => Ok(files),
     }
 }
 
