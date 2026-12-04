@@ -14,4 +14,4 @@ pub use check::{
     check, check_classes, check_classes_in, conflict_reason, fnv1a, resolve, tokenize, Checked, ClassKey, Diagnostic,
     Props,
 };
-pub use manifest::{content_hash, legacy_digests, legacy_digests_path, Manifest, MANIFEST_FILE, MANIFEST_VERSION};
+pub use manifest::{content_hash, Manifest, MANIFEST_FILE, MANIFEST_VERSION};

@@ -93,19 +93,36 @@ impl Workspace {
 
     /// `cargo check` of the crate as it is, with `env` set.
     fn check_again(&self, krate: &str, env: &[(&str, &str)]) -> Checked {
+        let out = self.cargo_check(krate, env, "human");
+        Checked { ok: out.status.success(), stderr: String::from_utf8_lossy(&out.stderr).replace('\\', "/") }
+    }
+
+    /// Whether cargo has nothing to compile for the crate as it is.
+    fn is_fresh(&self, krate: &str) -> bool {
+        let out = self.cargo_check(krate, &[], "json");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let name = krate.rsplit('/').next().unwrap();
+        let messages = String::from_utf8(out.stdout).unwrap();
+        let mut messages = messages.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+        let artifact = messages.find(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == name);
+        artifact.expect("the crate is checked")["fresh"].as_bool().unwrap()
+    }
+
+    /// `cargo check` of the crate, with `env` set and its messages in `format`.
+    fn cargo_check(&self, krate: &str, env: &[(&str, &str)], format: &str) -> std::process::Output {
         // One target directory for every workspace here and every run: the
         // dependencies are compiled once. Next to trybuild's.
         let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("../tests/projects");
-        let out = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-            .args(["check", "--offline", "--quiet", "--color", "never", "-p", krate.rsplit('/').next().unwrap()])
+        Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .args(["check", "--offline", "--quiet", "--color", "never", "--message-format", format])
+            .args(["-p", krate.rsplit('/').next().unwrap()])
             .current_dir(&self.root)
             .env("CARGO_TARGET_DIR", target)
             // What this repository's own tests are given.
             .env_remove("TAILWIND_TYPED_MANIFEST")
             .envs(env.iter().copied())
             .output()
-            .expect("cargo runs");
-        Checked { ok: out.status.success(), stderr: String::from_utf8_lossy(&out.stderr).replace('\\', "/") }
+            .expect("cargo runs")
     }
 }
 
@@ -222,4 +239,32 @@ fn a_build_follows_the_manifest_and_its_inputs() {
     // So did the config, in a field the manifest is derived from.
     ws.write("app/tailwind-typed.json", "{ \"tailwind_version\": \"4.1.5\", \"input\": \"tailwind.css\" }\n");
     ws.check_again("app", &[]).fails_with(&["tw-manifest.json is stale: tailwind-typed.json changed"]);
+}
+
+/// A legacy stylesheet may be what a build script writes, in a crate that
+/// this one doesn't depend on: when this one is compiled, the stylesheet is
+/// then the one of an earlier build (of another branch, or from a cache). So
+/// the macros don't say whether the manifest is the one for it (`cargo tw
+/// check` does), and cargo doesn't compile the crate again when it changes.
+#[test]
+fn a_build_does_not_follow_a_legacy_stylesheet() {
+    // A crate name of its own: the tests share a target directory, where a
+    // crate of the same name in another workspace is the same crate to cargo,
+    // so that each would find the other's build in place of its own.
+    let ws = Workspace::new("legacy", &["site"]);
+    ws.project("site");
+    // Not the one the manifest was generated from: Tailwind has `flex` too.
+    let css = std::fs::read_to_string(ws.root.join("site/legacy.css")).unwrap();
+    let edited = css.replace(".flex { display: flex; }", ".flex { display: inline-flex; }");
+    assert_ne!(edited, css);
+    ws.write("site/legacy.css", &edited);
+    ws.check("site", GOOD).ok();
+    assert!(ws.is_fresh("site"));
+
+    ws.write("site/legacy.css", &css);
+    assert!(ws.is_fresh("site"), "an edit to the legacy stylesheet compiles nothing");
+    // Unlike a source of the manifest, even one written again as it was.
+    let source = std::fs::read_to_string(ws.root.join("site/tailwind.css")).unwrap();
+    ws.write("site/tailwind.css", &source);
+    assert!(!ws.is_fresh("site"));
 }

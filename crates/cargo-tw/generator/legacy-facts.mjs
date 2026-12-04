@@ -3,7 +3,7 @@
 // and whitespace between rules, rules for classes Tailwind doesn't have)
 // without making the manifest stale.
 //
-// The macro computes the same text: this file mirrors tailwind-typed-core's
+// `cargo tw` computes the same text: this file mirrors tailwind-typed-core's
 // `legacy.rs` statement by statement (see there for the format), and
 // `tests/fixture/legacy-facts.json` holds the cases both are tested with.
 // Text is a string with one character per byte (latin1), so that it is cut

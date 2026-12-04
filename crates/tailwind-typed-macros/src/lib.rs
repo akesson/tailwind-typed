@@ -11,10 +11,7 @@ use std::time::SystemTime;
 use syn::punctuated::Punctuated;
 use syn::{Expr, LitStr, Token};
 use tailwind_typed_core::format::parse_format;
-use tailwind_typed_core::{
-    check_classes_in, conflict_reason, legacy_digests, legacy_digests_path, Checked, ClassKey, Diagnostic, Manifest,
-    MANIFEST_FILE,
-};
+use tailwind_typed_core::{check_classes_in, conflict_reason, Checked, ClassKey, Diagnostic, Manifest, MANIFEST_FILE};
 
 const MANIFEST_ENV: &str = "TAILWIND_TYPED_MANIFEST";
 
@@ -723,8 +720,9 @@ fn check_literal(
 }
 
 /// An item that makes cargo rebuild the crate when a manifest, one of its
-/// inputs, the link to the projects or `$TAILWIND_TYPED_MANIFEST` changes, emitted once per crate (it costs compile time: rustc reads
-/// the files). include_bytes! in an unused fn: cargo tracks the file, but a
+/// sources (the config and the inputs), the link to the projects or
+/// `$TAILWIND_TYPED_MANIFEST` changes, emitted once per crate (it costs
+/// compile time: rustc reads the files). include_bytes! in an unused fn: cargo tracks the file, but a
 /// non-generic fn body isn't encoded in the rlib and is never linked, so the
 /// bytes reach neither the rlib nor the binary. (A `const _` put them into
 /// rlib metadata.)
@@ -744,20 +742,10 @@ fn track_manifest(m: &Loaded) -> proc_macro2::TokenStream {
     for p in &m.projects {
         let dir = p.path.parent().map(PathBuf::from).unwrap_or_default();
         paths.push(p.path.clone());
-        // A legacy stylesheet changes at every edit to it. Where the build
-        // keeps the file of what the manifest takes from it
-        // (`project::write_legacy_digests`), that file stands for the
-        // stylesheets it names: it changes only when an edit to one matters.
-        let digests = legacy_digests_path(&p.path);
-        let file = std::fs::read_to_string(&digests).unwrap_or_default();
-        let named: HashSet<&str> = legacy_digests(&file).map(|(rel, _)| rel).collect();
-        let stood_for = |rel: &str| named.contains(rel) && p.manifest.legacy.contains_key(rel);
-        let inputs = p.manifest.input_paths().filter(|rel| !stood_for(rel));
-        // Inputs that don't exist (a legacy stylesheet not built yet) can't be included.
-        paths.extend(inputs.map(|rel| dir.join(rel)).filter(|p| p.is_file()));
-        if p.manifest.legacy.keys().any(|rel| stood_for(rel)) {
-            paths.push(digests);
-        }
+        // Not the legacy stylesheets: the macros don't read them (see
+        // `Manifest::stale_sources`), so an edit to one rebuilds nothing.
+        // A source that doesn't exist can't be included.
+        paths.extend(p.manifest.source_paths().map(|rel| dir.join(rel)).filter(|p| p.is_file()));
     }
     paths.sort();
     paths.dedup();
@@ -829,21 +817,22 @@ impl Loaded {
 /// The manifests, each parsed once per compiler process and re-read if it changed.
 /// `Err` holds the compile error to emit, which is empty when this crate was
 /// already told that a manifest can't be loaded.
-/// A manifest whose inputs changed since it was generated is an error: its
-/// answers may be wrong. In a compiler run it is reported once per crate (at
+/// A manifest whose config or inputs changed since it was generated is an
+/// error: its answers may be wrong. (Its legacy stylesheets are not looked
+/// at: see `Manifest::stale_sources`.) In a compiler run it is reported once per crate (at
 /// the first call), and later calls check against it, so a crate doesn't get
 /// one identical error per call. Elsewhere (rust-analyzer's macro server,
 /// which lives on and expands calls again as they are edited) every call
 /// reports it, or the error would vanish while the manifest is still stale.
 /// Errors are reported at `at`.
 fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream> {
-    /// A manifest, when it was read, and its inputs' mtimes when
-    /// they were last hashed (a long-lived rust-analyzer process sees input
-    /// edits without the manifest changing).
+    /// A manifest, when it was read, and its sources' mtimes when
+    /// they were last hashed (a long-lived rust-analyzer process sees edits
+    /// to them without the manifest changing).
     struct Cached {
         mtime: SystemTime,
         manifest: Arc<Manifest>,
-        inputs: Vec<Option<SystemTime>>,
+        sources: Vec<Option<SystemTime>>,
         stale: Vec<String>,
         /// The crates already told that `stale` is non-empty.
         stale_reported: HashSet<String>,
@@ -865,17 +854,18 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
                 Cached {
                     mtime: modified,
                     manifest,
-                    inputs: Vec::new(),
+                    sources: Vec::new(),
                     stale: Vec::new(),
                     stale_reported: HashSet::new(),
                 },
             );
         }
         let c = cache.get_mut(&path).expect("just filled");
-        let inputs: Vec<Option<SystemTime>> = c.manifest.input_paths().map(|rel| mtime(&dir.join(rel)).ok()).collect();
-        if inputs != c.inputs {
-            c.stale = c.manifest.stale_inputs(&dir).into_iter().map(str::to_string).collect();
-            c.inputs = inputs;
+        let sources: Vec<Option<SystemTime>> =
+            c.manifest.source_paths().map(|rel| mtime(&dir.join(rel)).ok()).collect();
+        if sources != c.sources {
+            c.stale = c.manifest.stale_sources(&dir).into_iter().map(str::to_string).collect();
+            c.sources = sources;
             c.stale_reported.clear();
         }
         let krate = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default()
