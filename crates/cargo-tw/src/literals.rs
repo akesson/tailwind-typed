@@ -3,24 +3,89 @@
 //! finds the plain class strings of rsx `class: "…"` attributes.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use std::ops::Range;
+use std::path::PathBuf;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Literal {
-    /// Byte range of the literal token (quotes included) in the file.
+/// A byte range of a source file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Span {
     pub start: usize,
     pub end: usize,
+}
+
+impl Span {
+    /// The text of `src` there.
+    pub fn of(self, src: &str) -> &str {
+        &src[self.start..self.end]
+    }
+
+    /// The line of `src` it starts on, counted from 1.
+    pub fn line(self, src: &str) -> usize {
+        src[..self.start].matches('\n').count() + 1
+    }
+
+    /// `src` with the text at each of `edits` replaced. They don't overlap.
+    pub fn rewrite(src: &str, edits: &[(Span, String)]) -> String {
+        let mut edits: Vec<&(Span, String)> = edits.iter().collect();
+        edits.sort_by_key(|(span, _)| *span);
+        let mut out = String::with_capacity(src.len());
+        let mut at = 0;
+        for (span, new) in edits {
+            out.push_str(&src[at..span.start]);
+            out.push_str(new);
+            at = span.end;
+        }
+        out.push_str(&src[at..]);
+        out
+    }
+}
+
+impl From<std::ops::Range<usize>> for Span {
+    fn from(range: std::ops::Range<usize>) -> Span {
+        Span { start: range.start, end: range.end }
+    }
+}
+
+/// `[start, end]`, as the generator reads and writes byte ranges.
+impl serde::Serialize for Span {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (self.start, self.end).serialize(serializer)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Literal {
+    /// The literal token (quotes included) in the file.
+    pub span: Span,
     /// A macro's own literal, where `{…}` are placeholders (expressions in
     /// `tw_fmt!`, const names in `tw!` and `#[tw]`). `false` for a string in a
     /// `tw_fmt!` argument, which is a plain class list.
     pub format: bool,
 }
 
-/// Whether `src` can have class literals at all: each one follows a `tw` or a
-/// `tw_fmt`, with whatever whitespace and comments in between. For leaving
-/// the other files unread (and unreported, when they don't lex).
-pub fn may_have_literals(src: &str) -> bool {
-    src.contains("tw")
+/// A Rust source file that has class literals.
+#[derive(Debug)]
+pub struct Source {
+    pub path: PathBuf,
+    pub text: String,
+    /// In source order; at least one.
+    pub literals: Vec<Literal>,
+}
+
+impl Source {
+    /// Reads the file at `path`. `None` if it has no class literals, or is
+    /// gone. The error is what is wrong with a file that is not UTF-8 or
+    /// doesn't lex, to follow the file's name in a warning.
+    pub fn read(path: PathBuf) -> Result<Option<Source>, String> {
+        let Ok(bytes) = std::fs::read(&path) else { return Ok(None) };
+        // No `tw`, no literals (see `find`): such a file is not reported for
+        // not being UTF-8 either.
+        if !bytes.windows(2).any(|pair| pair == b"tw") {
+            return Ok(None);
+        }
+        let text = String::from_utf8(bytes).map_err(|_| "is not UTF-8")?;
+        let literals = find(&text)?;
+        Ok((!literals.is_empty()).then_some(Source { path, text, literals }))
+    }
 }
 
 /// `src` as tokens; the error says where in `src` it stops being Rust.
@@ -35,10 +100,16 @@ fn lex(src: &str) -> Result<TokenStream, String> {
 /// literals, and string literals in a `tw_fmt!` argument's branches (which the
 /// macro checks as class lists too).
 pub fn find(src: &str) -> Result<Vec<Literal>, String> {
+    // Each one follows a `tw` or a `tw_fmt`, with whatever whitespace and
+    // comments in between. The other files are not lexed (and not reported
+    // when they don't lex).
+    if !src.contains("tw") {
+        return Ok(Vec::new());
+    }
     let stream = lex(src)?;
     let mut out = Vec::new();
     walk(stream, &mut out);
-    out.sort_by_key(|l| l.start);
+    out.sort_by_key(|l| l.span);
     Ok(out)
 }
 
@@ -92,8 +163,7 @@ fn string_literal(lit: &proc_macro2::Literal, format: bool) -> Option<Literal> {
         return None;
     }
     // Byte offsets within this `parse()` (proc-macro2's `span-locations`).
-    let range = lit.span().byte_range();
-    Some(Literal { start: range.start, end: range.end, format })
+    Some(Literal { span: lit.span().byte_range().into(), format })
 }
 
 /// The string literals in the branches of `tw_fmt!(fmt, args…)`'s arguments.
@@ -130,8 +200,8 @@ pub fn split_delimiters(token: &str) -> (&str, &str, &str) {
 /// One `class:` attribute's plain string literals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attribute {
-    /// Their byte ranges, quotes included, in source order.
-    pub literals: Vec<Range<usize>>,
+    /// Where they are, quotes included, in source order.
+    pub literals: Vec<Span>,
     /// Why wrapping them in `tw!` would not compile, if it wouldn't.
     pub unwrappable: Option<&'static str>,
 }
@@ -147,14 +217,14 @@ const REPEATED: &str = "the element has several class attributes, which rsx only
 /// lists nothing checks: per attribute, the byte ranges (quotes included) of
 /// its string literals in tail position (`class: "flex p-2"`, and the branches
 /// of `class: if full { "w-full" } else { "w-4" }`, see
-/// [`tailwind_typed_core::tails`]), in source order. Also the byte offsets of
-/// `unchecked(` calls. A component's `class` prop (`Card { class: "…" }`) is
-/// left out: it may take a plain string.
-pub fn raw_classes(src: &str) -> Result<(Vec<Attribute>, Vec<usize>), String> {
+/// [`tailwind_typed_core::tails`]), in source order. Also where the
+/// `unchecked` of each `unchecked(` call is. A component's `class` prop
+/// (`Card { class: "…" }`) is left out: it may take a plain string.
+pub fn raw_classes(src: &str) -> Result<(Vec<Attribute>, Vec<Span>), String> {
     let stream = lex(src)?;
     let (mut raw, mut unchecked) = (Vec::new(), Vec::new());
     walk_raw(stream, false, &mut raw, &mut unchecked);
-    raw.sort_by_key(|a: &Attribute| a.literals[0].start);
+    raw.sort_by_key(|a: &Attribute| a.literals[0]);
     unchecked.sort();
     Ok((raw, unchecked))
 }
@@ -170,7 +240,7 @@ fn attribute_literals(tokens: &[TokenTree]) -> Attribute {
     // A string right after `class:`, even if the rest doesn't parse.
     if let Some(TokenTree::Literal(lit)) = tokens.first() {
         if let Some(l) = string_literal(lit, false) {
-            out.push(l.start..l.end);
+            out.push(l.span);
         }
     }
     // The leading expression; anything after it (a child without a comma
@@ -185,7 +255,7 @@ fn attribute_literals(tokens: &[TokenTree]) -> Attribute {
             tailwind_typed_core::tails::visit(&mut e.clone(), &mut |tail| match tail {
                 syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(lit), .. }) => {
                     if let Some(l) = string_literal(&lit.token(), false) {
-                        out.push(l.start..l.end);
+                        out.push(l.span);
                         strings += 1;
                     }
                 }
@@ -195,13 +265,13 @@ fn attribute_literals(tokens: &[TokenTree]) -> Attribute {
             });
         }
     }
-    out.sort_by_key(|r| r.start);
+    out.sort();
     out.dedup();
     Attribute { literals: out, unwrappable: (strings > 0 && others > 0).then_some(MIXED) }
 }
 
 /// `element`: `stream` is the body of an rsx element.
-fn walk_raw(stream: TokenStream, element: bool, raw: &mut Vec<Attribute>, unchecked: &mut Vec<usize>) {
+fn walk_raw(stream: TokenStream, element: bool, raw: &mut Vec<Attribute>, unchecked: &mut Vec<Span>) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     // This element's `class:` attributes: how many, and where its own start in `raw`.
     let (mut attributes, mut own) = (0, Vec::new());
@@ -227,7 +297,7 @@ fn walk_raw(stream: TokenStream, element: bool, raw: &mut Vec<Attribute>, unchec
             }
             TokenTree::Ident(id) if id == "unchecked" => {
                 if matches!(tokens.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis) {
-                    unchecked.push(id.span().byte_range().start);
+                    unchecked.push(id.span().byte_range().into());
                 }
             }
             _ => {}
@@ -263,7 +333,7 @@ fn f() -> Element {
 #[derive(TwVariant)]
 enum S { #[tw("size-4")] Small }
 "##;
-        let found: Vec<_> = find(src).unwrap().into_iter().map(|l| (&src[l.start..l.end], l.format)).collect();
+        let found: Vec<_> = find(src).unwrap().into_iter().map(|l| (l.span.of(src), l.format)).collect();
         assert_eq!(
             found,
             [(r#""p-2 flex""#, true), (r##"r#"{if x { "a" } else { "" }} mt-1"#"##, true), (r#""size-4""#, true),]
@@ -279,7 +349,7 @@ fn f() {
     tw_fmt!("{}", unchecked("legacy"));
 }
 "#;
-        let found: Vec<_> = find(src).unwrap().into_iter().map(|l| &src[l.start..l.end]).collect();
+        let found: Vec<_> = find(src).unwrap().into_iter().map(|l| l.span.of(src)).collect();
         assert_eq!(
             found,
             [r#""{BASE} {} {x}""#, r#""w-full""#, r#""w-4""#, r#""p-2""#, r#""{}""#, r#""mt-1""#, r#""{}""#]
@@ -303,7 +373,7 @@ fn g(x: &C) { let _ = x.class::<u8>(); }
     }
 
     fn texts<'a>(src: &'a str, raw: &[Attribute]) -> Vec<Vec<&'a str>> {
-        raw.iter().map(|a| a.literals.iter().map(|r| &src[r.clone()]).collect()).collect()
+        raw.iter().map(|a| a.literals.iter().map(|r| r.of(src)).collect()).collect()
     }
 
     #[test]
@@ -362,15 +432,26 @@ rsx! {
     #[test]
     fn byte_offsets_with_multibyte_chars() {
         let src = "// é ü\nconst A: Tw = /* ö */ tw!(\"p-2\");";
-        let l = &find(src).unwrap()[0];
-        assert_eq!(&src[l.start..l.end], "\"p-2\"");
+        let l = find(src).unwrap()[0];
+        assert_eq!(l.span.of(src), "\"p-2\"");
+        assert_eq!(l.span.line(src), 2);
     }
 
     #[test]
     fn a_lex_error_is_at_its_place_in_the_file() {
         // Whatever was lexed before in the process.
         find("const A: Tw = tw!(\"p-2\");").unwrap();
-        assert_eq!(find("fn f() {}\nconst A: &str = \"open;\n").unwrap_err(), "doesn't lex at line 2, column 17");
+        assert_eq!(find("fn tw() {}\nconst A: &str = \"open;\n").unwrap_err(), "doesn't lex at line 2, column 17");
+        // Without a `tw`, there is no literal to find: not lexed.
+        assert_eq!(find("const A: &str = \"open;\n"), Ok(vec![]));
+    }
+
+    #[test]
+    fn rewrites_spans_in_any_order() {
+        let src = "a bb ccc";
+        let edits = [(Span { start: 5, end: 8 }, "C".to_string()), (Span { start: 0, end: 1 }, "AA".to_string())];
+        assert_eq!(Span::rewrite(src, &edits), "AA bb C");
+        assert_eq!(serde_json::to_string(&edits[0].0).unwrap(), "[5,8]");
     }
 
     #[test]

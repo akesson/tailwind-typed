@@ -45,6 +45,7 @@ version = "0.2.1"
 dependencies = [
  "ignore",
  "proc-macro2",
+ "serde",
  "serde_json",
  "syn 3.0.10",
  "tailwind-typed-core",

@@ -8,7 +8,7 @@
 //! cargo tw lint                           list rsx `class:` strings nothing checks
 //! cargo tw migrate [--check]              wrap the rsx `class:` strings that pass the check in `tw!`
 //! cargo tw dead                           legacy CSS classes no source mentions (needs Node)
-//! cargo tw check                          every `--check` above, plus `lint` if enabled: for CI
+//! cargo tw check                          `manifest`, `fmt` and `inline` with `--check`, plus `lint` if enabled: for CI
 //! cargo tw install                        install the generator for the configured Tailwind (needs Node)
 //! ```
 //!
@@ -20,6 +20,7 @@
 //! honoring `.gitignore`. What there is to report in a crate of several
 //! projects is reported under the first of them that the command runs for.
 
+mod config;
 mod generator;
 mod literals;
 
@@ -28,6 +29,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use tailwind_typed_core::project::{self, CONFIG_FILE};
+
+use config::Config;
+use generator::Generator;
+use literals::{Source, Span};
 
 const USAGE: &str = "\
 usage: cargo tw <command> [--config <tailwind-typed.json>]
@@ -40,7 +45,8 @@ commands:
   lint                           list rsx `class:` strings nothing checks
   migrate [--check]              wrap the rsx `class:` strings that pass the check in `tw!`
   dead                           legacy CSS classes no source mentions (needs Node)
-  check                          every `--check` above, plus `lint` if enabled: for CI
+  check                          `manifest`, `fmt` and `inline` with `--check`, plus
+                                 `lint` if enabled: for CI
   install                        install the generator for the configured Tailwind
                                  into the user cache (needs Node), e.g. in a CI image
 
@@ -56,29 +62,67 @@ options:
 enum Cli {
     Help,
     Version,
+    /// `init`: it writes a config, where the other commands run for the
+    /// projects of one.
+    Init {
+        config: Option<PathBuf>,
+        input: Option<PathBuf>,
+    },
     Run(Args),
 }
 
-/// A command with its flags.
-#[derive(Debug, PartialEq, Default)]
+/// A command with what it runs for.
+#[derive(Debug, PartialEq)]
 struct Args {
-    cmd: String,
+    command: Command,
     config: Option<PathBuf>,
-    input: Option<PathBuf>,
-    check: bool,
-    report: bool,
     all: bool,
 }
 
-/// The flags `cmd` takes besides `--config`; `None` for an unknown command.
-fn command_flags(cmd: &str) -> Option<&'static [&'static str]> {
-    Some(match cmd {
-        "init" => &["--input"],
-        "manifest" => &["--check", "--report"],
-        "fmt" | "inline" | "migrate" => &["--check"],
-        "lint" | "dead" | "check" | "install" => &[],
-        _ => return None,
-    })
+/// A command that runs for a project, with its flags.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Command {
+    Manifest { check: bool, report: bool },
+    Fmt { check: bool },
+    Inline { check: bool },
+    Lint,
+    Migrate { check: bool },
+    Dead,
+    Check,
+    Install,
+}
+
+impl Command {
+    /// The command called `name`, without flags. `init` is not one of these ([`Cli::Init`]).
+    fn named(name: &str) -> Option<Command> {
+        Some(match name {
+            "manifest" => Command::Manifest { check: false, report: false },
+            "fmt" => Command::Fmt { check: false },
+            "inline" => Command::Inline { check: false },
+            "lint" => Command::Lint,
+            "migrate" => Command::Migrate { check: false },
+            "dead" => Command::Dead,
+            "check" => Command::Check,
+            "install" => Command::Install,
+            _ => return None,
+        })
+    }
+
+    /// Sets `flag` (`--check` or `--report`); `false` if the command doesn't take it.
+    fn set(&mut self, flag: &str) -> bool {
+        match (self, flag) {
+            (
+                Command::Manifest { check, .. }
+                | Command::Fmt { check }
+                | Command::Inline { check }
+                | Command::Migrate { check },
+                "--check",
+            ) => *check = true,
+            (Command::Manifest { report, .. }, "--report") => *report = true,
+            _ => return false,
+        }
+        true
+    }
 }
 
 /// Parses the arguments after the binary name (and after `tw`, which
@@ -96,7 +140,9 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     if args.iter().any(|a| a == "-V" || a == "--version") {
         return Ok(Cli::Version);
     }
-    let (mut cmd, mut config, mut input, mut check, mut report, mut all) = (None, None, None, false, false, false);
+    // The command's name, with the command unless it is `init`.
+    let mut named: Option<(&str, Option<Command>)> = None;
+    let (mut config, mut input, mut all) = (None, None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str, slot: &mut Option<PathBuf>| -> Result<(), String> {
@@ -114,35 +160,38 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         match a.as_str() {
             "--config" => value("--config", &mut config)?,
             "--all" => all = true,
-            "--input" | "--check" | "--report" if cmd.is_none() => {
-                return Err(format!("`{a}` before the command; it goes after it"))
-            }
             flag @ ("--input" | "--check" | "--report") => {
-                let c: &str = cmd.as_deref().expect("the arm above takes `None`");
-                if !command_flags(c).expect("checked when set").contains(&flag) {
-                    return Err(format!("`cargo tw {c}` doesn't take `{flag}`"));
-                }
-                match flag {
-                    "--input" => value("--input", &mut input)?,
-                    "--check" => check = true,
-                    _ => report = true,
+                let Some((name, command)) = &mut named else {
+                    return Err(format!("`{flag}` before the command; it goes after it"));
+                };
+                let taken = match (flag, command) {
+                    ("--input", None) => {
+                        value("--input", &mut input)?;
+                        true
+                    }
+                    (_, Some(command)) => command.set(flag),
+                    (_, None) => false,
+                };
+                if !taken {
+                    return Err(format!("`cargo tw {name}` doesn't take `{flag}`"));
                 }
             }
             a if a.starts_with('-') => return Err(format!("unknown flag `{a}`")),
-            a if cmd.is_none() => {
-                if command_flags(a).is_none() {
-                    return Err(format!("unknown command `{a}`"));
-                }
-                cmd = Some(a.to_string());
+            name if named.is_none() => {
+                let command = match name {
+                    "init" => None,
+                    _ => Some(Command::named(name).ok_or_else(|| format!("unknown command `{name}`"))?),
+                };
+                named = Some((name, command));
             }
             a => return Err(format!("unexpected argument `{a}`")),
         }
     }
-    let cmd = cmd.ok_or("no command given")?;
-    if all && cmd == "init" {
-        return Err("`cargo tw init` doesn't take `--all`".into());
+    match named.ok_or("no command given")?.1 {
+        None if all => Err("`cargo tw init` doesn't take `--all`".into()),
+        None => Ok(Cli::Init { config, input }),
+        Some(command) => Ok(Cli::Run(Args { command, config, all })),
     }
-    Ok(Cli::Run(Args { cmd, config, input, check, report, all }))
 }
 
 fn main() -> ExitCode {
@@ -157,7 +206,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let args = match parse_args(&args) {
+    let done = match parse_args(&args) {
         Ok(Cli::Help) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -166,13 +215,14 @@ fn main() -> ExitCode {
             println!("cargo-tw {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Ok(Cli::Run(args)) => args,
+        Ok(Cli::Init { config, input }) => init(config, input),
+        Ok(Cli::Run(args)) => run(args),
         Err(e) => {
             eprintln!("error: {e}\n\n{USAGE}");
             return ExitCode::from(2);
         }
     };
-    match run(args) {
+    match done {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
@@ -183,9 +233,6 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Args) -> Result<bool, String> {
-    if args.cmd == "init" {
-        return init(args.config, args.input);
-    }
     let mut ok = true;
     let configs = if args.all {
         let (projects, readable) = workspace_projects(args.config.as_deref())?;
@@ -223,39 +270,37 @@ fn cwd() -> PathBuf {
 /// Runs the command for the project `config` (canonical), one of `run`: the
 /// projects the command runs for.
 fn run_in(args: &Args, config: &Path, run: &[PathBuf]) -> Result<bool, String> {
-    let check = args.check;
     let several = args.all || run.len() > 1;
-    match args.cmd.as_str() {
-        "manifest" => {
-            let flags = [(args.check, "--check"), (args.report, "--report")];
-            return generator::run(config, &flags.iter().filter(|f| f.0).map(|f| f.1).collect::<Vec<_>>());
+    let project = || {
+        // With `--all`, a broken link is already reported.
+        let project = Project::new(config.to_path_buf(), !args.all, run)?;
+        if matches!(args.command, Command::Fmt { .. } | Command::Lint | Command::Migrate { .. } | Command::Check) {
+            for (dir, first) in project.reported_elsewhere() {
+                println!("{} is covered under {}", project.rel(dir), project.rel(first));
+            }
         }
-        "install" => {
-            println!("the generator is installed in {}", generator::install_for(config)?.display());
-            return Ok(true);
-        }
-        _ => {}
-    }
-    // With `--all`, a broken link is already reported.
-    let project = Project::new(config.to_path_buf(), !args.all, run)?;
-    if matches!(args.cmd.as_str(), "fmt" | "lint" | "migrate" | "check") {
-        for (dir, first) in project.reported_elsewhere() {
-            println!("{} is covered under {}", project.rel(dir), project.rel(first));
-        }
-    }
-    match args.cmd.as_str() {
-        "fmt" => fmt(&project, check),
-        // Not every project of a workspace writes an inline file.
-        "inline" if several && !has_inline(&read_config(config)?) => {
-            println!("no \"inline\" in this config: nothing to write");
+        Ok::<_, String>(project)
+    };
+    match args.command {
+        Command::Manifest { check, report } => Generator::of(config).manifest(check, report),
+        Command::Install => {
+            println!("the generator is installed in {}", Generator::of(config).install()?.display());
             Ok(true)
         }
-        "inline" => inline(&project, check),
-        "lint" => lint(&project),
-        "migrate" => migrate(&project, check),
-        "dead" => dead(&project),
-        "check" => check_all(&project),
-        _ => unreachable!("parse_args accepts only known commands"),
+        Command::Fmt { check } => fmt(&project()?, check),
+        Command::Inline { check } => {
+            let project = project()?;
+            // Not every project of a workspace writes an inline file.
+            if several && project.settings.inline.is_none() {
+                println!("no \"inline\" in this config: nothing to write");
+                return Ok(true);
+            }
+            inline(&project, check)
+        }
+        Command::Lint => lint(&project()?),
+        Command::Migrate { check } => migrate(&project()?, check),
+        Command::Dead => dead(&project()?),
+        Command::Check => check_all(&project()?),
     }
 }
 
@@ -295,6 +340,8 @@ fn workspace_projects(config: Option<&Path>) -> Result<(Vec<PathBuf>, bool), Str
 struct Project {
     /// Its `tailwind-typed.json`.
     config: PathBuf,
+    /// What the config says.
+    settings: Config,
     /// The config's directory.
     root: PathBuf,
     /// Directories outside `root` (or in a project nested in it) whose
@@ -312,6 +359,7 @@ impl Project {
     /// `config` is canonical, and one of `run`: the configs of the projects
     /// the command runs for. With `warn`, a link that can't be read is reported.
     fn new(config: PathBuf, warn: bool, run: &[PathBuf]) -> Result<Project, String> {
+        let settings = Config::read(&config)?;
         let root = config.parent().expect("a file has a parent").to_path_buf();
         let mut linked = Vec::new();
         // Links can be anywhere in the Cargo workspace.
@@ -330,7 +378,7 @@ impl Project {
             }
         }
         linked.sort();
-        Ok(Project { config, root, linked, run: run.to_vec(), cwd: cwd() })
+        Ok(Project { config, settings, root, linked, run: run.to_vec(), cwd: cwd() })
     }
 
     /// The project's source files with one of `exts`, honoring .gitignore: the
@@ -349,6 +397,50 @@ impl Project {
         files.sort();
         files.dedup();
         files
+    }
+
+    /// The project's `.rs` files that have class literals. A file that is
+    /// not UTF-8 or doesn't lex is skipped with a warning.
+    fn literal_files(&self) -> Vec<Source> {
+        let mut out = Vec::new();
+        for path in self.sources(&["rs"]) {
+            let shown = path.display().to_string();
+            match Source::read(path) {
+                Ok(source) => out.extend(source),
+                Err(e) => eprintln!("warning: skipping {shown}: {e}"),
+            }
+        }
+        out
+    }
+
+    /// Every class written in a `tw!`/`tw_fmt!`/`#[tw]` literal: what the macros check.
+    fn checked_classes(&self) -> BTreeSet<String> {
+        let mut classes = BTreeSet::new();
+        for file in self.literal_files() {
+            for l in &file.literals {
+                let Some(value) = literals::value(l.span.of(&file.text)) else { continue };
+                let checked = if l.format {
+                    match tailwind_typed_core::format::parse_format(&value) {
+                        Ok(f) => {
+                            // `{if full { "w-full" } else { "" }}`: branches the macro checks
+                            for ph in &f.placeholders {
+                                if let Ok(e) = syn::parse_str::<syn::Expr>(&ph.inner) {
+                                    for lit in tailwind_typed_core::tails::literals(&e) {
+                                        classes.extend(lit.value().split_whitespace().map(str::to_string));
+                                    }
+                                }
+                            }
+                            f.checked
+                        }
+                        Err(_) => continue, // the macro rejects it
+                    }
+                } else {
+                    value
+                };
+                classes.extend(checked.split_whitespace().map(str::to_string));
+            }
+        }
+        classes
     }
 
     /// `p` as seen from the directory the command is run in, for messages.
@@ -391,17 +483,22 @@ impl Project {
     }
 }
 
-/// The root of the Cargo workspace that `dir` is in, if it is in one.
-fn workspace_root(dir: &Path) -> Option<PathBuf> {
+/// Runs `cargo` with `args` in `dir`: its stdout, if it succeeded.
+fn cargo(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let out = std::process::Command::new(cargo)
-        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .args(args)
         .current_dir(dir)
         .stderr(std::process::Stdio::null())
         .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    canonical(Path::new(String::from_utf8(out.stdout).ok()?.trim()).parent()?).ok()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// The root of the Cargo workspace that `dir` is in, if it is in one.
+fn workspace_root(dir: &Path) -> Option<PathBuf> {
+    let out = cargo(dir, &["locate-project", "--workspace", "--message-format", "plain"])?;
+    canonical(Path::new(String::from_utf8(out).ok()?.trim()).parent()?).ok()
 }
 
 /// The files called `name` under `root` (canonical), honoring .gitignore.
@@ -430,34 +527,6 @@ fn canonical(p: &Path) -> Result<PathBuf, String> {
     })
 }
 
-/// The config as JSON.
-pub(crate) fn read_config(config: &Path) -> Result<serde_json::Value, String> {
-    serde_json::from_str(&std::fs::read_to_string(config).map_err(at(config))?).map_err(at(config))
-}
-
-/// Whether the config names an inline file: `null`, `false` and `""` are
-/// unset, as for the generator.
-fn has_inline(cfg: &serde_json::Value) -> bool {
-    cfg.get("inline").is_some_and(|v| !(v.is_null() || v == false || v == ""))
-}
-
-/// The manifest the config writes, if it exists; an error if it is stale (as
-/// `tw!` would report).
-fn load_manifest(config: &Path) -> Result<Option<tailwind_typed_core::Manifest>, String> {
-    let path = project::manifest_path(config, &read_config(config)?);
-    let Ok(json) = std::fs::read_to_string(&path) else { return Ok(None) };
-    let manifest = tailwind_typed_core::Manifest::from_json(&json).map_err(at(&path))?;
-    let stale = manifest.stale_inputs(path.parent().expect("a file has a parent"));
-    if !stale.is_empty() {
-        return Err(format!(
-            "{} is stale: {} changed since it was generated; regenerate it with `cargo tw manifest`",
-            path.display(),
-            stale.join(", ")
-        ));
-    }
-    Ok(Some(manifest))
-}
-
 fn find_config() -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     cwd.ancestors()
@@ -481,23 +550,6 @@ fn files_under(root: &Path, exts: &[&str], nested: bool) -> Vec<PathBuf> {
     files
 }
 
-/// Every `.rs` file with its class literals. Files that don't lex are skipped with a warning.
-fn literal_files(project: &Project) -> Vec<(PathBuf, String, Vec<literals::Literal>)> {
-    let mut out = Vec::new();
-    for path in project.sources(&["rs"]) {
-        let Ok(src) = std::fs::read_to_string(&path) else { continue };
-        if !literals::may_have_literals(&src) {
-            continue;
-        }
-        match literals::find(&src) {
-            Ok(lits) if !lits.is_empty() => out.push((path, src, lits)),
-            Ok(_) => {}
-            Err(e) => eprintln!("warning: skipping {}: {e}", path.display()),
-        }
-    }
-    out
-}
-
 /// `cargo-tw tw literals`, which the generator runs for the Rust files
 /// Tailwind scans: reads a JSON array of files on stdin and prints, as JSON,
 /// each one's class literals as byte ranges (`{file: [[start, end], …]}`).
@@ -514,31 +566,19 @@ fn literal_ranges() -> Result<(), String> {
     Ok(())
 }
 
-/// The byte ranges of the class literals of each of `files` that has some.
-/// A file that can't be read (as UTF-8) or doesn't lex is left out with a
-/// warning: its literals then count as plain strings.
-fn ranges_of(files: &[String]) -> BTreeMap<&str, Vec<(usize, usize)>> {
+/// Where the class literals are in each of `files` that has some. A file
+/// that is not UTF-8 or doesn't lex is left out with a warning: its literals
+/// then count as plain strings.
+fn ranges_of(files: &[String]) -> BTreeMap<&str, Vec<Span>> {
     let mut out = BTreeMap::new();
-    let plain = "so its tw! literals are read as plain strings";
     for file in files {
-        let src = match std::fs::read(file).map(String::from_utf8) {
-            Ok(Ok(src)) => src,
-            Ok(Err(_)) => {
-                eprintln!("warning: {file} is not UTF-8, {plain}");
-                continue;
+        match Source::read(PathBuf::from(file)) {
+            Ok(Some(source)) => {
+                out.insert(file.as_str(), source.literals.iter().map(|l| l.span).collect());
             }
-            // Gone since the generator listed it.
-            Err(_) => continue,
-        };
-        if !literals::may_have_literals(&src) {
-            continue;
-        }
-        match literals::find(&src) {
-            Ok(lits) if !lits.is_empty() => {
-                out.insert(file.as_str(), lits.iter().map(|l| (l.start, l.end)).collect());
-            }
-            Ok(_) => {}
-            Err(e) => eprintln!("warning: {file} {e}, {plain}"),
+            // No literals, or gone since the generator listed it.
+            Ok(None) => {}
+            Err(e) => eprintln!("warning: {file} {e}, so its tw! literals are read as plain strings"),
         }
     }
     out
@@ -547,10 +587,6 @@ fn ranges_of(files: &[String]) -> BTreeMap<&str, Vec<(usize, usize)>> {
 /// `p` as seen from the directory `from`, with `..` when it is outside.
 fn rel(from: &Path, p: &Path) -> String {
     project::relative(from, p).to_string_lossy().into_owned()
-}
-
-fn line_of(src: &str, byte: usize) -> usize {
-    src[..byte].matches('\n').count() + 1
 }
 
 // ---------------------------------------------------------------------------
@@ -595,20 +631,21 @@ fn put_back(run: &str, sorted: &[String]) -> String {
 /// classes differently (a theme's breakpoints), so a file is sorted in the
 /// order of its first project, whichever of its projects the command runs for.
 fn fmt(project: &Project, check: bool) -> Result<bool, String> {
-    let mut by_config: BTreeMap<&PathBuf, Vec<_>> = BTreeMap::new();
-    for file in literal_files(project).into_iter().filter(|file| project.reports(&file.0)) {
-        by_config.entry(&project.projects_of(&file.0)[0]).or_default().push(file);
+    let mut by_config: BTreeMap<&PathBuf, Vec<Source>> = BTreeMap::new();
+    for file in project.literal_files().into_iter().filter(|file| project.reports(&file.path)) {
+        by_config.entry(&project.projects_of(&file.path)[0]).or_default().push(file);
     }
     let (mut changed, mut skipped) = (0, 0);
     for (config, files) in &by_config {
-        // (file, literal, content range, runs, placeholders) for every editable literal
+        // (file, where its content is, runs, placeholders) for every editable literal
         let mut found = Vec::new();
-        for (fi, (_, src, lits)) in files.iter().enumerate() {
-            for l in lits {
-                let (open, content, close) = literals::split_delimiters(&src[l.start..l.end]);
+        for (fi, file) in files.iter().enumerate() {
+            for l in &file.literals {
+                let (open, content, close) = literals::split_delimiters(l.span.of(&file.text));
                 match runs(content, open.starts_with('r'), l.format) {
                     Some((runs, placeholders)) => {
-                        found.push((fi, l.start + open.len()..l.end - close.len(), runs, placeholders))
+                        let inside = Span { start: l.span.start + open.len(), end: l.span.end - close.len() };
+                        found.push((fi, inside, runs, placeholders))
                     }
                     None => skipped += 1,
                 }
@@ -623,44 +660,37 @@ fn fmt(project: &Project, check: bool) -> Result<bool, String> {
         if lists.is_empty() {
             continue;
         }
-        let order = generator::query(config, "--order", &serde_json::to_string(&lists).unwrap())?;
-        let mut sorted = serde_json::from_str::<Vec<Vec<String>>>(&order)
-            .map_err(|e| format!("unexpected --order output: {e}"))?
-            .into_iter();
+        let mut sorted = Generator::of(config).order(&lists)?.into_iter();
 
-        // Per file: (content range, new content), in source order.
-        let mut changes: Vec<Vec<(std::ops::Range<usize>, String)>> = vec![Vec::new(); files.len()];
-        for (fi, range, runs, placeholders) in found {
+        // Per file: where a literal's content is, and its new content.
+        let mut changes: Vec<Vec<(Span, String)>> = vec![Vec::new(); files.len()];
+        for (fi, inside, runs, placeholders) in found {
             let mut new = String::new();
             for (i, run) in runs.iter().enumerate() {
-                new.push_str(&put_back(run, &sorted.next().ok_or("--order returned too few lists")?));
+                new.push_str(&put_back(run, &sorted.next().expect("a list for each run")));
                 new.push_str(placeholders.get(i).copied().unwrap_or(""));
             }
-            if new != files[fi].1[range.clone()] {
-                changes[fi].push((range, new));
+            if new != inside.of(&files[fi].text) {
+                changes[fi].push((inside, new));
             }
         }
-        for ((path, src, _), list) in files.iter().zip(changes) {
+        for (file, list) in files.iter().zip(changes) {
             if list.is_empty() {
                 continue;
             }
             changed += list.len();
             if check {
-                for (range, new) in &list {
+                for (inside, new) in &list {
                     eprintln!(
                         "{}:{}: not in Tailwind order; expected \"{new}\"",
-                        project.rel(path),
-                        line_of(src, range.start)
+                        project.rel(&file.path),
+                        inside.line(&file.text)
                     );
                 }
                 continue;
             }
-            let mut out = src.clone();
-            for (range, new) in list.iter().rev() {
-                out.replace_range(range.clone(), new);
-            }
-            std::fs::write(path, out).map_err(at(path))?;
-            println!("sorted {} literal(s) in {}", list.len(), project.rel(path));
+            std::fs::write(&file.path, Span::rewrite(&file.text, &list)).map_err(at(&file.path))?;
+            println!("sorted {} literal(s) in {}", list.len(), project.rel(&file.path));
         }
     }
     if skipped > 0 {
@@ -677,48 +707,14 @@ fn fmt(project: &Project, check: bool) -> Result<bool, String> {
 
 // ---------------------------------------------------------------------------
 
-/// Every class written in a `tw!`/`tw_fmt!`/`#[tw]` literal: what the macros check.
-fn checked_classes(project: &Project) -> BTreeSet<String> {
-    let mut classes = BTreeSet::new();
-    for (_, src, lits) in literal_files(project) {
-        for l in lits {
-            let Some(value) = literals::value(&src[l.start..l.end]) else { continue };
-            let checked = if l.format {
-                match tailwind_typed_core::format::parse_format(&value) {
-                    Ok(f) => {
-                        // `{if full { "w-full" } else { "" }}`: branches the macro checks
-                        for ph in &f.placeholders {
-                            if let Ok(e) = syn::parse_str::<syn::Expr>(&ph.inner) {
-                                for lit in tailwind_typed_core::tails::literals(&e) {
-                                    classes.extend(lit.value().split_whitespace().map(str::to_string));
-                                }
-                            }
-                        }
-                        f.checked
-                    }
-                    Err(_) => continue, // the macro rejects it
-                }
-            } else {
-                value
-            };
-            classes.extend(checked.split_whitespace().map(str::to_string));
-        }
-    }
-    classes
-}
-
 /// Writes the config's `inline` file: `@source inline("…")` with every class
 /// the macros checked. With `@source not` for the `.rs` files in the Tailwind
 /// input, Tailwind then generates exactly those classes and nothing for words
 /// in legacy class strings.
 fn inline(project: &Project, check: bool) -> Result<bool, String> {
-    let cfg = read_config(&project.config)?;
-    let out = cfg
-        .get("inline")
-        .and_then(|v| v.as_str())
-        .ok_or("set \"inline\": \"path/to/tw-inline.css\" in tailwind-typed.json")?;
-    let out = project::config_path(&project.config, out);
-    let classes = checked_classes(project);
+    let out =
+        project.settings.inline.as_ref().ok_or("set \"inline\": \"path/to/tw-inline.css\" in tailwind-typed.json")?;
+    let classes = project.checked_classes();
     // Tailwind expands braces in `@source inline("…")` (`p-{2,4}`), so a class
     // with a brace would be generated as some other class, or not parse.
     let braces: Vec<&str> = classes.iter().filter(|c| c.contains(['{', '}'])).map(String::as_str).collect();
@@ -733,16 +729,16 @@ fn inline(project: &Project, check: bool) -> Result<bool, String> {
     let css = format!(
         "/* Generated by `cargo tw inline` from the tw!/tw_fmt!/#[tw] literals; do not edit. */\n@source inline(\"{list}\");\n"
     );
-    if std::fs::read_to_string(&out).is_ok_and(|current| current == css) {
-        println!("{} is up to date ({} classes)", project.rel(&out), classes.len());
+    if std::fs::read_to_string(out).is_ok_and(|current| current == css) {
+        println!("{} is up to date ({} classes)", project.rel(out), classes.len());
         return Ok(true);
     }
     if check {
-        eprintln!("{} is stale; run `cargo tw inline`", project.rel(&out));
+        eprintln!("{} is stale; run `cargo tw inline`", project.rel(out));
         return Ok(false);
     }
-    std::fs::write(&out, css).map_err(at(&out))?;
-    println!("wrote {} ({} classes)", project.rel(&out), classes.len());
+    std::fs::write(out, css).map_err(at(out))?;
+    println!("wrote {} ({} classes)", project.rel(out), classes.len());
     Ok(true)
 }
 
@@ -750,29 +746,27 @@ fn inline(project: &Project, check: bool) -> Result<bool, String> {
 
 /// Legacy CSS classes that no source file spells out, outside tw! literals.
 fn dead(project: &Project) -> Result<bool, String> {
-    let config = &project.config;
-    let legacy: Vec<String> = serde_json::from_str(&generator::query(config, "--legacy-classes", "")?)
-        .map_err(|e| format!("unexpected --legacy-classes output: {e}"))?;
+    let legacy = Generator::of(&project.config).legacy_classes()?;
     let mut unused: std::collections::HashSet<&str> = legacy.iter().map(String::as_str).collect();
     // Legacy classes the manifest lets tw! literals use (`allow_legacy_classes`).
     let in_tw: std::collections::HashSet<String> =
-        load_manifest(config)?.map(|m| m.legacy_classes.into_iter().collect()).unwrap_or_default();
+        project.settings.load_manifest()?.map(|m| m.legacy_classes.into_iter().collect()).unwrap_or_default();
     // Anywhere under the root, nested projects included: a use is a use.
     for path in project.files(&["rs", "html", "js", "mjs", "ts", "jsx", "tsx"], true) {
         let Ok(mut src) = std::fs::read_to_string(&path) else { continue };
-        if path.extension().is_some_and(|e| e == "rs") && literals::may_have_literals(&src) {
+        if path.extension().is_some_and(|e| e == "rs") {
             // Inside tw! literals a class is a Tailwind use, not a legacy one,
             // unless it's a legacy class Tailwind doesn't know.
             if let Ok(lits) = literals::find(&src) {
                 for l in lits.iter().rev() {
                     if !in_tw.is_empty() {
-                        for class in literals::value(&src[l.start..l.end]).unwrap_or_default().split_whitespace() {
+                        for class in literals::value(l.span.of(&src)).unwrap_or_default().split_whitespace() {
                             if in_tw.contains(class) {
                                 unused.remove(class);
                             }
                         }
                     }
-                    src.replace_range(l.start..l.end, &" ".repeat(l.end - l.start));
+                    src.replace_range(l.span.start..l.span.end, &" ".repeat(l.span.end - l.span.start));
                 }
             }
         }
@@ -820,21 +814,17 @@ fn lint(project: &Project) -> Result<bool, String> {
             }
         };
         // An empty branch (`else { "" }`) has nothing to check.
-        let found: Vec<_> = found
+        let found: Vec<Span> = found
             .iter()
             .flat_map(|a| &a.literals)
-            .filter(|r| literals::value(&src[r.start..r.end]).is_none_or(|v| !v.trim().is_empty()))
+            .copied()
+            .filter(|r| literals::value(r.of(&src)).is_none_or(|v| !v.trim().is_empty()))
             .collect();
         for r in &found {
-            println!(
-                "{}:{}: unchecked class string {}",
-                project.rel(&path),
-                line_of(&src, r.start),
-                &src[r.start..r.end]
-            );
+            println!("{}:{}: unchecked class string {}", project.rel(&path), r.line(&src), r.of(&src));
         }
-        for at in &calls {
-            println!("{}:{}: note: unchecked(…)", project.rel(&path), line_of(&src, *at));
+        for call in &calls {
+            println!("{}:{}: note: unchecked(…)", project.rel(&path), call.line(&src));
         }
         raw += found.len();
         unchecked += calls.len();
@@ -849,20 +839,20 @@ fn lint(project: &Project) -> Result<bool, String> {
     Ok(raw == 0)
 }
 
-/// Whether one `class:` attribute's string literals (`attr`, ranges into
+/// Whether one `class:` attribute's string literals (`attr`, spans of
 /// `src`) can be wrapped in `tw!`: all of them or none, since wrapping only
 /// some branches of `if a { "x" } else { "y" }` gives them different types.
 /// `Err` has the reason each one is left as is. `error` is the check's first
 /// message for a class list.
 fn wrappable(src: &str, attr: &literals::Attribute, error: impl Fn(&str) -> Option<String>) -> Result<(), Vec<String>> {
     if let Some(why) = attr.unwrappable {
-        return Err(attr.literals.iter().map(|r| format!("{}: {why}", &src[r.clone()])).collect());
+        return Err(attr.literals.iter().map(|r| format!("{}: {why}", r.of(src))).collect());
     }
     let attr = &attr.literals;
     let reasons: Vec<Option<String>> = attr
         .iter()
         .map(|r| {
-            let token = &src[r.clone()];
+            let token = r.of(src);
             match literals::value(token) {
                 None => Some(format!("{token} is not a plain string")),
                 Some(v) if v.contains('{') => Some(format!("{token} is formatted; use tw_fmt! with checked parts")),
@@ -877,9 +867,7 @@ fn wrappable(src: &str, attr: &literals::Attribute, error: impl Fn(&str) -> Opti
         .iter()
         .zip(reasons)
         .map(|(r, why)| {
-            why.unwrap_or_else(|| {
-                format!("{}: another string of this class attribute can't be wrapped", &src[r.clone()])
-            })
+            why.unwrap_or_else(|| format!("{}: another string of this class attribute can't be wrapped", r.of(src)))
         })
         .collect())
 }
@@ -901,7 +889,8 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
     let mut manifests = Vec::new();
     for config in &configs {
         let name = project.rel(config);
-        let manifest = load_manifest(config)?
+        let manifest = Config::read(config)?
+            .load_manifest()?
             .ok_or_else(|| format!("{name} has no manifest yet; run `cargo tw manifest` first"))?;
         manifests.push((name, manifest));
     }
@@ -930,29 +919,26 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
     // emission hazard turns the hazard into an error in the next manifest: ask
     // each project's generator what the collisions are once these strings are
     // wrapped, and leave the strings that then fail.
-    // file -> the byte ranges of the strings to wrap
+    // file -> the strings to wrap
     let mut wrapping = BTreeMap::new();
     // For each of `configs`: whether a string to wrap spells a class with an emission hazard there.
     let mut spelled = vec![false; configs.len()];
     for (path, src, found, verdicts, projects) in &files {
         let ok = found.iter().zip(verdicts).filter(|(_, v)| v.is_ok());
-        let ranges: Vec<_> = ok.flat_map(|(attr, _)| &attr.literals).collect();
-        if ranges.is_empty() {
+        let strings: Vec<Span> = ok.flat_map(|(attr, _)| &attr.literals).copied().collect();
+        if strings.is_empty() {
             continue;
         }
-        let classes: Vec<String> = ranges.iter().filter_map(|r| literals::value(&src[r.start..r.end])).collect();
+        let classes: Vec<String> = strings.iter().filter_map(|r| literals::value(r.of(src))).collect();
         for &i in projects {
             let emission = &manifests[i].1.emission;
             spelled[i] |= classes.iter().flat_map(|v| v.split_whitespace()).any(|class| emission.contains_key(class));
         }
-        let ranges: Vec<_> = ranges.iter().map(|r| (r.start, r.end)).collect();
-        wrapping.insert(path.to_string_lossy().into_owned(), ranges);
+        wrapping.insert(path.to_string_lossy().into_owned(), strings);
     }
     if spelled.contains(&true) {
-        let json = serde_json::to_string(&wrapping).expect("paths and numbers");
         for (i, config) in configs.iter().enumerate().filter(|(i, _)| spelled[*i]) {
-            manifests[i].1.collisions = serde_json::from_str(&generator::query(config, "--wrap", &json)?)
-                .map_err(|e| format!("unexpected --wrap output: {e}"))?;
+            manifests[i].1.collisions = Generator::of(config).collisions_wrapping(&wrapping)?;
         }
         for (_, src, found, verdicts, projects) in &mut files {
             let wrapped_error = |v: &str| {
@@ -976,25 +962,21 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
     // The strings of a file that another project of this run reports count
     // above (they will be wrapped), and are wrapped and listed there.
     for (path, src, found, verdicts, _) in files.into_iter().filter(|file| project.reports(&file.0)) {
-        let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+        let mut edits: Vec<(Span, String)> = Vec::new();
         for (attr, verdict) in found.iter().zip(verdicts) {
             match verdict {
                 Ok(()) => {
                     for r in &attr.literals {
-                        let token = &src[r.clone()];
+                        let token = r.of(&src);
                         if check {
-                            println!(
-                                "{}:{}: can be wrapped in tw!: {token}",
-                                project.rel(&path),
-                                line_of(&src, r.start)
-                            );
+                            println!("{}:{}: can be wrapped in tw!: {token}", project.rel(&path), r.line(&src));
                         }
-                        edits.push((r.clone(), format!("tw!({token})")));
+                        edits.push((*r, format!("tw!({token})")));
                     }
                 }
                 Err(reasons) => {
                     for (r, why) in attr.literals.iter().zip(reasons) {
-                        println!("{}:{}: left as is: {why}", project.rel(&path), line_of(&src, r.start));
+                        println!("{}:{}: left as is: {why}", project.rel(&path), r.line(&src));
                         left += 1;
                     }
                 }
@@ -1008,13 +990,9 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
             edited.push(path);
             continue;
         }
-        // Back to front, so earlier offsets hold. An attribute's strings can
-        // surround another attribute (an element inside a branch): sort first.
-        edits.sort_by_key(|(range, _)| range.start);
-        let mut out = src.clone();
-        for (range, new) in edits.iter().rev() {
-            out.replace_range(range.clone(), new);
-        }
+        // In any order: an attribute's strings can surround another attribute
+        // (an element inside a branch).
+        let mut out = Span::rewrite(&src, &edits);
         // The import goes before every edit, so its offset holds in `out`.
         if let Some((at, line)) = tw_import_at(&src) {
             out.insert_str(at, line);
@@ -1026,10 +1004,10 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
     eprintln!("{wrapped} class string(s) {}, {left} left as is", if check { "can be wrapped" } else { "wrapped" });
     // `tw!` needs the dependency: say which crates that use it (or will, once
     // their strings are wrapped) can't name it yet.
-    let mut using: Vec<PathBuf> = literal_files(project).into_iter().map(|(path, ..)| path).collect();
+    let mut using: Vec<PathBuf> = project.literal_files().into_iter().map(|file| file.path).collect();
     using.retain(|path| project.reports(path));
     using.extend(edited);
-    let missing = cargo_metadata(&project.root).map(|m| without_dependency(&m, &using)).unwrap_or_default();
+    let missing = Workspace::of(&project.root).map(|w| w.without_dependency(&using)).unwrap_or_default();
     if !missing.is_empty() {
         eprintln!(
             "\n{} crate(s) {} `tw!` without depending on `tailwind-typed`; add it \
@@ -1044,46 +1022,127 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
     Ok(!(check && wrapped > 0))
 }
 
-/// `cargo metadata` for the workspace that `dir` is in, without its dependencies' packages.
-fn cargo_metadata(dir: &Path) -> Option<serde_json::Value> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let out = std::process::Command::new(cargo)
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(dir)
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    serde_json::from_slice(&out.stdout).ok()
+/// The crate that the macros come from.
+const FACADE: &str = "tailwind-typed";
+
+/// A package of a Cargo workspace.
+struct Package {
+    name: String,
+    /// Its `Cargo.toml`, as cargo names it.
+    manifest: PathBuf,
+    /// Its directory (canonical).
+    dir: PathBuf,
+    /// The directories (canonical) of its normal path dependencies, optional or not.
+    deps: Vec<PathBuf>,
+    /// It has a binary or `cdylib` target.
+    app: bool,
+    /// It has a `tailwind-typed` dependency, of any kind.
+    uses_tw: bool,
+    /// The configs (canonical) of the projects its code is checked against.
+    projects: Vec<PathBuf>,
 }
 
-/// The workspace packages (name, `Cargo.toml`) that own one of `files` and
-/// have no `tailwind-typed` dependency of any kind. `metadata` is
-/// `cargo metadata`'s output; a file belongs to the package whose directory
-/// is nearest above it.
-fn without_dependency(metadata: &serde_json::Value, files: &[PathBuf]) -> Vec<(String, PathBuf)> {
-    const CRATE: &str = "tailwind-typed";
-    // (directory, name, Cargo.toml, depends on tailwind-typed)
-    let packages: Vec<(PathBuf, &str, PathBuf, bool)> = metadata["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| {
+/// The packages of a Cargo workspace (not their dependencies' packages), with
+/// the dependencies they declare.
+struct Workspace {
+    packages: Vec<Package>,
+}
+
+impl Workspace {
+    /// The workspace that `dir` is in, if cargo finds one.
+    fn of(dir: &Path) -> Option<Workspace> {
+        let out = cargo(dir, &["metadata", "--no-deps", "--format-version", "1"])?;
+        Some(Workspace::parse(&serde_json::from_slice(&out).ok()?))
+    }
+
+    /// From the output of `cargo metadata --no-deps`.
+    fn parse(metadata: &serde_json::Value) -> Workspace {
+        let package = |p: &serde_json::Value| {
             let manifest = PathBuf::from(p["manifest_path"].as_str()?);
             let dir = canonical(manifest.parent()?).ok()?;
-            let name = p["name"].as_str()?;
-            let depends = name == CRATE || p["dependencies"].as_array()?.iter().any(|d| d["name"] == CRATE);
-            Some((dir, name, manifest, depends))
-        })
-        .collect();
-    let mut missing = BTreeSet::new();
-    for file in files {
-        let owner = packages.iter().filter(|p| file.starts_with(&p.0)).max_by_key(|p| p.0.components().count());
-        if let Some((_, name, manifest, false)) = owner {
-            missing.insert((name.to_string(), manifest.clone()));
-        }
+            let deps = p["dependencies"].as_array()?;
+            let kinds = |t: &serde_json::Value| {
+                t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "bin" || k == "cdylib"))
+            };
+            let projects = project::projects_of(&dir).unwrap_or_default();
+            Some(Package {
+                name: p["name"].as_str()?.to_string(),
+                deps: deps
+                    .iter()
+                    .filter(|d| d["kind"].is_null())
+                    .filter_map(|d| canonical(Path::new(d["path"].as_str()?)).ok())
+                    .collect(),
+                app: p["targets"].as_array().is_some_and(|t| t.iter().any(kinds)),
+                uses_tw: deps.iter().any(|d| d["name"] == FACADE),
+                projects: projects.into_iter().filter_map(|p| canonical(&p.config?).ok()).collect(),
+                manifest,
+                dir,
+            })
+        };
+        Workspace { packages: metadata["packages"].as_array().into_iter().flatten().filter_map(package).collect() }
     }
-    missing.into_iter().collect()
+
+    /// The packages (name, `Cargo.toml`) that own one of `files` and have no
+    /// `tailwind-typed` dependency of any kind. A file belongs to the package
+    /// whose directory is nearest above it.
+    fn without_dependency(&self, files: &[PathBuf]) -> Vec<(String, PathBuf)> {
+        let mut missing = BTreeSet::new();
+        for file in files {
+            let owner =
+                self.packages.iter().filter(|p| file.starts_with(&p.dir)).max_by_key(|p| p.dir.components().count());
+            if let Some(p) = owner.filter(|p| !(p.uses_tw || p.name == FACADE)) {
+                missing.insert((p.name.clone(), p.manifest.clone()));
+            }
+        }
+        missing.into_iter().collect()
+    }
+
+    /// The crates checked against the project `config` (canonical) that an
+    /// app compiles without being one of the crate's projects: the app's CSS
+    /// may lack a class that the crate was allowed to use. An app is a
+    /// package with a binary or `cdylib` target. A crate project whose
+    /// directory is above the app's project is what every app under it
+    /// shares, so that is fine.
+    fn compiled_elsewhere(&self, config: &Path) -> Vec<Elsewhere> {
+        let mut found: Vec<Elsewhere> = Vec::new();
+        for app in self.packages.iter().filter(|p| p.app) {
+            // Everything the app compiles, through path dependencies.
+            let mut reached: Vec<&Package> = vec![app];
+            let mut at = 0;
+            while let Some(package) = reached.get(at).copied() {
+                at += 1;
+                for dep in self.packages.iter().filter(|d| package.deps.contains(&d.dir)) {
+                    if !reached.iter().any(|r| r.dir == dep.dir) {
+                        reached.push(dep);
+                    }
+                }
+            }
+            for krate in reached.into_iter().filter(|k| k.uses_tw && k.projects.iter().any(|p| p == config)) {
+                // The app's CSS has the classes of a project that is the app's, or above it.
+                let covers = |app_config: &PathBuf| {
+                    let app_dir = app_config.parent().expect("a file has a parent");
+                    krate.projects.iter().any(|p| p.parent().is_some_and(|dir| app_dir.starts_with(dir)))
+                };
+                for other in app.projects.iter().filter(|c| !covers(c)) {
+                    let entry = (app.name.clone(), other.clone());
+                    match found.iter_mut().find(|f| f.dir == krate.dir) {
+                        Some(f) => f.apps.push(entry),
+                        None => found.push(Elsewhere {
+                            krate: krate.name.clone(),
+                            dir: krate.dir.clone(),
+                            projects: krate.projects.clone(),
+                            apps: vec![entry],
+                        }),
+                    }
+                }
+            }
+        }
+        for f in &mut found {
+            f.apps.sort();
+        }
+        found.sort_by(|a, b| a.krate.cmp(&b.krate));
+        found
+    }
 }
 
 /// The `use tailwind_typed::tw;` line to insert into `src`, and where: after
@@ -1175,7 +1234,7 @@ fn init(config: Option<PathBuf>, input: Option<PathBuf>) -> Result<bool, String>
     std::fs::write(&config, cfg).map_err(at(&config))?;
     println!("wrote {}", config.display());
     let config = canonical(&config)?;
-    let generated = generator::run(&config, &[])?;
+    let generated = Generator::of(&config).manifest(false, false)?;
     let version = match installed {
         Some(_) => {
             format!("\"tailwind_version\" is {version}, from node_modules: change it if your build uses another")
@@ -1228,26 +1287,29 @@ enum Versions {
     Incompatible,
 }
 
-/// A version's release line: `major`, or `0.minor` before 1.0. Within one
-/// line, the newer reads the manifest of the older.
-fn release_line(version: &str) -> (&str, &str) {
-    let mut parts = version.split('.');
-    let major = parts.next().unwrap_or_default();
-    let minor = parts.next().unwrap_or_default();
-    (major, if major == "0" { minor } else { "" })
-}
+impl Versions {
+    /// How the dependency's version (`theirs`) relates to this tool's (`ours`).
+    fn of(ours: &str, theirs: &str) -> Versions {
+        // `0.2.1-rc.1` counts as `0.2.1`: a pre-release is not told from its release.
+        let numbers = |v: &str| v.split(['.', '-', '+']).map_while(|n| n.parse::<u64>().ok()).collect::<Vec<_>>();
+        if ours == theirs {
+            Versions::Same
+        } else if Versions::release_line(ours) != Versions::release_line(theirs) {
+            Versions::Incompatible
+        } else if numbers(ours) > numbers(theirs) {
+            Versions::ToolNewer
+        } else {
+            Versions::ToolOlder
+        }
+    }
 
-fn compare_versions(ours: &str, theirs: &str) -> Versions {
-    // `0.2.1-rc.1` counts as `0.2.1`: a pre-release is not told from its release.
-    let numbers = |v: &str| v.split(['.', '-', '+']).map_while(|n| n.parse::<u64>().ok()).collect::<Vec<_>>();
-    if ours == theirs {
-        Versions::Same
-    } else if release_line(ours) != release_line(theirs) {
-        Versions::Incompatible
-    } else if numbers(ours) > numbers(theirs) {
-        Versions::ToolNewer
-    } else {
-        Versions::ToolOlder
+    /// A version's release line: `major`, or `0.minor` before 1.0. Within one
+    /// line, the newer reads the manifest of the older.
+    fn release_line(version: &str) -> (&str, &str) {
+        let mut parts = version.split('.');
+        let major = parts.next().unwrap_or_default();
+        let minor = parts.next().unwrap_or_default();
+        (major, if major == "0" { minor } else { "" })
     }
 }
 
@@ -1265,7 +1327,7 @@ fn versions_match(project: &Project) -> bool {
     let Ok(text) = std::fs::read_to_string(&lock) else { return true };
     let mut ok = true;
     for theirs in locked_versions(&text, READER) {
-        match compare_versions(ours, theirs) {
+        match Versions::of(ours, theirs) {
             Versions::Same => {}
             Versions::ToolOlder => {
                 eprintln!("warning: {shown} has {READER} {theirs}, this is cargo-tw {ours}; install the same version")
@@ -1293,26 +1355,25 @@ fn versions_match(project: &Project) -> bool {
 /// the manifest is fresh, literals are sorted, the inline file is current (if
 /// configured), and with `"lint": true` no class string goes unchecked.
 fn check_all(project: &Project) -> Result<bool, String> {
-    let config = &project.config;
-    let cfg = read_config(config)?;
     let mut ok = versions_match(project);
-    ok &= generator::run(config, &["--check"])?;
+    // `manifest --check`
+    ok &= Generator::of(&project.config).manifest(true, false)?;
     ok &= fmt(project, true)?;
-    if has_inline(&cfg) {
+    if project.settings.inline.is_some() {
         ok &= inline(project, true)?;
     }
-    if cfg.get("lint").and_then(|v| v.as_bool()) == Some(true) {
+    if project.settings.lint {
         ok &= lint(project)?;
     }
-    if let Some(metadata) = cargo_metadata(&project.root) {
-        let found = compiled_elsewhere(&metadata, &project.config);
+    if let Some(workspace) = Workspace::of(&project.root) {
+        let found = workspace.compiled_elsewhere(&project.config);
         for found in found.iter().filter(|found| project.first_of(&found.projects)) {
             ok = false;
             let list = |paths: &[PathBuf]| paths.iter().map(|p| project.rel(p)).collect::<Vec<_>>().join(" and ");
             // An app's stylesheet says more than its project's config.
             let css = |config: &PathBuf| {
-                let input = read_config(config).ok().and_then(|cfg| Some(cfg.get("input")?.as_str()?.to_string()));
-                input.map_or_else(|| project.rel(config), |i| project.rel(&project::config_path(config, &i)))
+                let input = Config::read(config).ok().and_then(|settings| settings.input);
+                project.rel(input.as_ref().unwrap_or(config))
             };
             let apps: Vec<_> =
                 found.apps.iter().map(|(app, config)| format!("`{app}` (CSS from {})", css(config))).collect();
@@ -1363,92 +1424,11 @@ struct Elsewhere {
     apps: Vec<(String, PathBuf)>,
 }
 
-/// The crates checked against the project `config` (canonical) that an app
-/// compiles without being one of the crate's projects: the app's CSS may lack
-/// a class that the crate was allowed to use. An app is a package with a
-/// binary or `cdylib` target. A crate project whose directory is above the
-/// app's project is what every app under it shares, so that is fine. `metadata` is
-/// `cargo metadata --no-deps`: the workspace's packages with their declared
-/// dependencies (every normal one counts, optional or not).
-fn compiled_elsewhere(metadata: &serde_json::Value, config: &Path) -> Vec<Elsewhere> {
-    struct Package<'a> {
-        name: &'a str,
-        dir: PathBuf,
-        /// Directories of its normal path dependencies.
-        deps: Vec<PathBuf>,
-        app: bool,
-        uses_tw: bool,
-        /// Its projects' configs.
-        projects: Vec<PathBuf>,
-    }
-    let packages: Vec<Package> = metadata["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| {
-            let dir = canonical(Path::new(p["manifest_path"].as_str()?).parent()?).ok()?;
-            let deps = p["dependencies"].as_array()?;
-            let kinds = |t: &serde_json::Value| {
-                t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "bin" || k == "cdylib"))
-            };
-            let projects = project::projects_of(&dir).unwrap_or_default();
-            Some(Package {
-                name: p["name"].as_str()?,
-                deps: deps
-                    .iter()
-                    .filter(|d| d["kind"].is_null())
-                    .filter_map(|d| canonical(Path::new(d["path"].as_str()?)).ok())
-                    .collect(),
-                app: p["targets"].as_array().is_some_and(|t| t.iter().any(kinds)),
-                uses_tw: deps.iter().any(|d| d["name"] == "tailwind-typed"),
-                projects: projects.into_iter().filter_map(|p| canonical(&p.config?).ok()).collect(),
-                dir,
-            })
-        })
-        .collect();
-    let mut found: Vec<Elsewhere> = Vec::new();
-    for app in packages.iter().filter(|p| p.app) {
-        // Everything the app compiles, through path dependencies.
-        let mut reached: Vec<&Package> = vec![app];
-        let mut at = 0;
-        while let Some(package) = reached.get(at).copied() {
-            at += 1;
-            for dep in packages.iter().filter(|d| package.deps.contains(&d.dir)) {
-                if !reached.iter().any(|r| r.dir == dep.dir) {
-                    reached.push(dep);
-                }
-            }
-        }
-        for krate in reached.into_iter().filter(|k| k.uses_tw && k.projects.iter().any(|p| p == config)) {
-            // The app's CSS has the classes of a project that is the app's, or above it.
-            let covers = |app_config: &PathBuf| {
-                let app_dir = app_config.parent().expect("a file has a parent");
-                krate.projects.iter().any(|p| p.parent().is_some_and(|dir| app_dir.starts_with(dir)))
-            };
-            for other in app.projects.iter().filter(|c| !covers(c)) {
-                let entry = (app.name.to_string(), other.clone());
-                match found.iter_mut().find(|f| f.dir == krate.dir) {
-                    Some(f) => f.apps.push(entry),
-                    None => found.push(Elsewhere {
-                        krate: krate.name.to_string(),
-                        dir: krate.dir.clone(),
-                        projects: krate.projects.clone(),
-                        apps: vec![entry],
-                    }),
-                }
-            }
-        }
-    }
-    for f in &mut found {
-        f.apps.sort();
-    }
-    found.sort_by(|a, b| a.krate.cmp(&b.krate));
-    found
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{compare_versions, locked_versions, parse_args, runs, tw_import_at, wrappable, Args, Cli, Versions};
+    use super::{
+        locked_versions, parse_args, runs, tw_import_at, wrappable, Args, Cli, Command, Span, Versions, Workspace,
+    };
 
     /// A fresh directory tree: `files` are (path, content). Canonical.
     fn tree(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
@@ -1590,7 +1570,8 @@ mod tests {
             package("docs", "apps/docs", "bin", &["tailwind-typed", "pages/summary", "pages/login", "ui"]),
             package("server", "apps/server", "bin", &["pages/cart", "pages/summary"]),
         ]});
-        let found = |config: &str| super::compiled_elsewhere(&metadata, &root.join(config));
+        let workspace = Workspace::parse(&metadata);
+        let found = |config: &str| workspace.compiled_elsewhere(&root.join(config));
         let config = |dir: &str| root.join(dir).join("tailwind-typed.json");
         // `summary` is linked to the shop, but admin (through `feature`) and
         // docs compile it; `cart` is only a dev-dependency of admin, and
@@ -1654,7 +1635,7 @@ mod tests {
                 .map(|f| root.join(f))
                 .collect();
         assert_eq!(
-            super::without_dependency(&metadata, &files),
+            Workspace::parse(&metadata).without_dependency(&files),
             [("a".to_string(), root.join("a/Cargo.toml")), ("c".to_string(), root.join("c/Cargo.toml"))]
         );
         std::fs::remove_dir_all(&root).unwrap();
@@ -1671,16 +1652,16 @@ mod tests {
 
     #[test]
     fn compares_release_lines() {
-        assert_eq!(compare_versions("0.1.0", "0.1.0"), Versions::Same);
-        assert_eq!(compare_versions("0.1.0", "0.1.3"), Versions::ToolOlder);
-        assert_eq!(compare_versions("0.1.3", "0.1.0"), Versions::ToolNewer);
-        assert_eq!(compare_versions("0.1.10", "0.1.9"), Versions::ToolNewer);
-        assert_eq!(compare_versions("0.1.3", "0.1.3-rc.1"), Versions::ToolOlder);
-        assert_eq!(compare_versions("0.1.3-rc.1", "0.1.3"), Versions::ToolOlder);
-        assert_eq!(compare_versions("0.1.4-rc.1", "0.1.3"), Versions::ToolNewer);
-        assert_eq!(compare_versions("0.1.0", "0.2.0"), Versions::Incompatible);
-        assert_eq!(compare_versions("1.2.0", "1.4.1"), Versions::ToolOlder);
-        assert_eq!(compare_versions("1.2.0", "2.0.0"), Versions::Incompatible);
+        assert_eq!(Versions::of("0.1.0", "0.1.0"), Versions::Same);
+        assert_eq!(Versions::of("0.1.0", "0.1.3"), Versions::ToolOlder);
+        assert_eq!(Versions::of("0.1.3", "0.1.0"), Versions::ToolNewer);
+        assert_eq!(Versions::of("0.1.10", "0.1.9"), Versions::ToolNewer);
+        assert_eq!(Versions::of("0.1.3", "0.1.3-rc.1"), Versions::ToolOlder);
+        assert_eq!(Versions::of("0.1.3-rc.1", "0.1.3"), Versions::ToolOlder);
+        assert_eq!(Versions::of("0.1.4-rc.1", "0.1.3"), Versions::ToolNewer);
+        assert_eq!(Versions::of("0.1.0", "0.2.0"), Versions::Incompatible);
+        assert_eq!(Versions::of("1.2.0", "1.4.1"), Versions::ToolOlder);
+        assert_eq!(Versions::of("1.2.0", "2.0.0"), Versions::Incompatible);
     }
     use std::path::PathBuf;
 
@@ -1690,29 +1671,33 @@ mod tests {
 
     #[test]
     fn parses_commands_and_their_flags() {
-        let run = |cmd: &str| Args { cmd: cmd.into(), ..Args::default() };
-        assert_eq!(parse("tw fmt"), Ok(Cli::Run(run("fmt"))));
-        assert_eq!(parse("fmt --check"), Ok(Cli::Run(Args { check: true, ..run("fmt") })));
+        let run = |command: Command| Args { command, config: None, all: false };
+        assert_eq!(parse("tw fmt"), Ok(Cli::Run(run(Command::Fmt { check: false }))));
+        assert_eq!(parse("fmt --check"), Ok(Cli::Run(run(Command::Fmt { check: true }))));
         assert_eq!(
             parse("tw --config a/tw.json manifest --report --check"),
             Ok(Cli::Run(Args {
                 config: Some(PathBuf::from("a/tw.json")),
-                check: true,
-                report: true,
-                ..run("manifest")
+                ..run(Command::Manifest { check: true, report: true })
             }))
         );
+        assert_eq!(parse("manifest --report"), Ok(Cli::Run(run(Command::Manifest { check: false, report: true }))));
         assert_eq!(
             parse("init --input app.css --config x.json"),
-            Ok(Cli::Run(Args {
-                input: Some(PathBuf::from("app.css")),
-                config: Some(PathBuf::from("x.json")),
-                ..run("init")
-            }))
+            Ok(Cli::Init { input: Some(PathBuf::from("app.css")), config: Some(PathBuf::from("x.json")) })
         );
-        assert_eq!(parse("lint"), Ok(Cli::Run(run("lint"))));
-        assert_eq!(parse("tw check --all"), Ok(Cli::Run(Args { all: true, ..run("check") })));
-        assert_eq!(parse("--all fmt --check"), Ok(Cli::Run(Args { all: true, check: true, ..run("fmt") })));
+        assert_eq!(parse("tw init"), Ok(Cli::Init { input: None, config: None }));
+        assert_eq!(parse("lint"), Ok(Cli::Run(run(Command::Lint))));
+        assert_eq!(parse("tw check --all"), Ok(Cli::Run(Args { all: true, ..run(Command::Check) })));
+        assert_eq!(parse("--all fmt --check"), Ok(Cli::Run(Args { all: true, ..run(Command::Fmt { check: true }) })));
+        for (line, command) in [
+            ("inline --check", Command::Inline { check: true }),
+            ("migrate --check", Command::Migrate { check: true }),
+            ("dead", Command::Dead),
+            ("install", Command::Install),
+        ] {
+            assert_eq!(parse(line), Ok(Cli::Run(run(command))), "{line}");
+        }
     }
 
     #[test]
@@ -1723,6 +1708,7 @@ mod tests {
         assert_eq!(err("fmt --report"), "`cargo tw fmt` doesn't take `--report`");
         assert_eq!(err("init --all"), "`cargo tw init` doesn't take `--all`");
         assert_eq!(err("manifest --input x.css"), "`cargo tw manifest` doesn't take `--input`");
+        assert_eq!(err("init --check"), "`cargo tw init` doesn't take `--check`");
         assert_eq!(err("fmt src/main.rs"), "unexpected argument `src/main.rs`");
         assert_eq!(err("frmt"), "unknown command `frmt`");
         assert_eq!(err("fmt --config"), "--config needs a value");
@@ -1750,13 +1736,10 @@ mod tests {
         let src = r#"if a { "flex" } else { "legacy-card" } "" "p-2 {x}""#;
         let at = |s: &str| {
             let i = src.find(s).unwrap();
-            i..i + s.len()
+            Span { start: i, end: i + s.len() }
         };
         let error = |v: &str| v.contains("legacy").then(|| "unknown class".to_string());
-        let attr = |ranges: &[std::ops::Range<usize>], unwrappable| crate::literals::Attribute {
-            literals: ranges.to_vec(),
-            unwrappable,
-        };
+        let attr = |spans: &[Span], unwrappable| crate::literals::Attribute { literals: spans.to_vec(), unwrappable };
         assert_eq!(wrappable(src, &attr(&[at(r#""flex""#), at(r#""""#)], None), error), Ok(()));
         assert_eq!(
             wrappable(src, &attr(&[at(r#""flex""#)], Some("mixed branches")), error),

@@ -1,11 +1,14 @@
 //! Runs the Node generator, which is embedded in this binary. Tailwind's
 //! design system only exists as JavaScript, so the facts must come from Node.
 
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::at;
+use crate::config::Config;
+use crate::literals::Span;
 
 const SCRIPT: &str = include_str!("../generator/tw-manifest.mjs");
 const LEGACY_FACTS: &str = include_str!("../generator/legacy-facts.mjs");
@@ -21,18 +24,13 @@ pub fn pinned_version() -> &'static str {
     })
 }
 
-/// `tailwind_version` from the config, if set.
-fn configured_version(config: &Path) -> Result<Option<String>, String> {
-    Ok(crate::read_config(config)?.get("tailwind_version").and_then(|v| v.as_str()).map(str::to_string))
-}
-
-/// The files to install: the pinned lockfile for the pinned version; for
-/// another version, `package.json` with `tailwindcss` and `@tailwindcss/oxide`
-/// set to it, resolved by npm.
-fn files(version: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+/// The files to install: with the lockfile, for the pinned version; for
+/// `other`, another version, with a `package.json` that has `tailwindcss` and
+/// `@tailwindcss/oxide` set to it, for npm to resolve.
+fn files(other: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
     let mut files = vec![("tw-manifest.mjs", SCRIPT.to_string()), ("legacy-facts.mjs", LEGACY_FACTS.to_string())];
-    match version {
-        Some(v) if v != pinned_version() => {
+    match other {
+        Some(v) => {
             if !v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')) {
                 return Err(format!("tailwind_version `{v}` is not a version number"));
             }
@@ -41,7 +39,7 @@ fn files(version: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
             pkg["dependencies"]["@tailwindcss/oxide"] = v.into();
             files.push(("package.json", serde_json::to_string_pretty(&pkg).expect("json")));
         }
-        _ => {
+        None => {
             files.push(("package.json", PACKAGE.to_string()));
             files.push(("package-lock.json", LOCK.to_string()));
         }
@@ -68,7 +66,9 @@ fn npm() -> Command {
 /// The generator with its dependencies for `version`, installed once per
 /// version into the user cache (`tailwind-typed/`).
 fn install(version: Option<&str>) -> Result<PathBuf, String> {
-    let files = files(version)?;
+    // Another Tailwind than the lockfile pins, if the config asks for one.
+    let other = version.filter(|v| *v != pinned_version());
+    let files = files(other)?;
     let hash = tailwind_typed_core::fnv1a(files.iter().map(|(_, c)| c.as_str()).collect::<String>().as_bytes());
     let dir = cache_dir()?.join("tailwind-typed").join(format!("generator-{hash:016x}"));
     let ready = |d: &Path| d.join("node_modules/.package-lock.json").is_file();
@@ -83,11 +83,10 @@ fn install(version: Option<&str>) -> Result<PathBuf, String> {
     for (name, content) in &files {
         std::fs::write(tmp.join(name), content).map_err(at(&tmp))?;
     }
-    let locked = files.iter().any(|(n, _)| *n == "package-lock.json");
     let what = version.map_or(String::new(), |v| format!(" for Tailwind {v}"));
     eprintln!("installing the tailwind-typed generator{what} into {} (once)", dir.display());
     let status = npm()
-        .args([if locked { "ci" } else { "install" }, "--no-audit", "--no-fund", "--loglevel=error"])
+        .args([if other.is_none() { "ci" } else { "install" }, "--no-audit", "--no-fund", "--loglevel=error"])
         .current_dir(&tmp)
         .status()
         .map_err(|e| format!("can't run npm ({e}); the generator needs Node.js and npm"));
@@ -107,43 +106,85 @@ fn install(version: Option<&str>) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Installs the generator for the config's `tailwind_version` (if it isn't
-/// yet) and returns where: what the other commands do on first use.
-pub fn install_for(config: &Path) -> Result<PathBuf, String> {
-    install(configured_version(config)?.as_deref())
+/// The generator, for the project of a config.
+pub struct Generator<'a> {
+    /// The project's `tailwind-typed.json`.
+    config: &'a Path,
 }
 
-/// Runs the generator with stdout/stderr passed through; returns success.
-pub fn run(config: &Path, flags: &[&str]) -> Result<bool, String> {
-    let status = generator(config)?.args(flags).status().map_err(|e| format!("can't run node: {e}"))?;
-    Ok(status.success())
-}
-
-/// Runs the generator with `input` on stdin and returns its stdout.
-pub fn query(config: &Path, flag: &str, input: &str) -> Result<String, String> {
-    let mut child = generator(config)?
-        .arg(flag)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("can't run node: {e}"))?;
-    child.stdin.take().expect("piped").write_all(input.as_bytes()).map_err(|e| e.to_string())?;
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!("the generator failed ({flag})"));
+impl<'a> Generator<'a> {
+    pub fn of(config: &'a Path) -> Generator<'a> {
+        Generator { config }
     }
-    String::from_utf8(out.stdout).map_err(|e| e.to_string())
-}
 
-/// `node <installed generator> <config>`.
-fn generator(config: &Path) -> Result<Command, String> {
-    let version = configured_version(config)?;
-    let mut c = Command::new("node");
-    c.arg(install(version.as_deref())?.join("tw-manifest.mjs")).arg(config);
-    // The generator asks this binary for the class literals of the Rust
-    // sources Tailwind scans (`tw literals`, see `literal_ranges` in main.rs).
-    if let Ok(exe) = std::env::current_exe() {
-        c.env("CARGO_TW", exe);
+    /// Installs the generator for the config's `tailwind_version` (if it
+    /// isn't yet) and returns where: what the other commands do on first use.
+    pub fn install(&self) -> Result<PathBuf, String> {
+        install(Config::read(self.config)?.tailwind_version.as_deref())
     }
-    Ok(c)
+
+    /// Writes the manifest, or with `check`, says whether it is the one a run
+    /// would write; `report` lists what the legacy CSS changes. The
+    /// generator's stdout and stderr pass through. Returns whether it succeeded.
+    pub fn manifest(&self, check: bool, report: bool) -> Result<bool, String> {
+        let flags = [(check, "--check"), (report, "--report")];
+        let status = self
+            .node()?
+            .args(flags.iter().filter(|f| f.0).map(|f| f.1))
+            .status()
+            .map_err(|e| format!("can't run node: {e}"))?;
+        Ok(status.success())
+    }
+
+    /// Each of `lists` (of classes) in Tailwind's order.
+    pub fn order(&self, lists: &[Vec<&str>]) -> Result<Vec<Vec<String>>, String> {
+        let sorted: Vec<Vec<String>> = self.query("--order", &serde_json::to_string(lists).expect("strings"))?;
+        if sorted.len() != lists.len() {
+            return Err(format!("--order returned {} lists for {}", sorted.len(), lists.len()));
+        }
+        Ok(sorted)
+    }
+
+    /// The classes of the legacy stylesheets.
+    pub fn legacy_classes(&self) -> Result<Vec<String>, String> {
+        self.query("--legacy-classes", "")
+    }
+
+    /// The manifest's `collisions` as they would be with the plain class
+    /// strings at `strings` (per file) wrapped in `tw!`.
+    pub fn collisions_wrapping(
+        &self,
+        strings: &BTreeMap<String, Vec<Span>>,
+    ) -> Result<HashMap<String, String>, String> {
+        self.query("--wrap", &serde_json::to_string(strings).expect("paths and numbers"))
+    }
+
+    /// Runs the generator with `flag` and `input` on stdin; its stdout is the answer, as JSON.
+    fn query<T: serde::de::DeserializeOwned>(&self, flag: &str, input: &str) -> Result<T, String> {
+        let mut child = self
+            .node()?
+            .arg(flag)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("can't run node: {e}"))?;
+        child.stdin.take().expect("piped").write_all(input.as_bytes()).map_err(|e| e.to_string())?;
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("the generator failed ({flag})"));
+        }
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("unexpected {flag} output: {e}"))
+    }
+
+    /// `node <installed generator> <config>`.
+    fn node(&self) -> Result<Command, String> {
+        let mut c = Command::new("node");
+        c.arg(self.install()?.join("tw-manifest.mjs")).arg(self.config);
+        // The generator asks this binary for the class literals of the Rust
+        // sources Tailwind scans (`tw literals`, see `literal_ranges` in main.rs).
+        if let Ok(exe) = std::env::current_exe() {
+            c.env("CARGO_TW", exe);
+        }
+        Ok(c)
+    }
 }
