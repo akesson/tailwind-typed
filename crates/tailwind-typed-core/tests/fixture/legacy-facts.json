@@ -1,0 +1,82 @@
+[
+  {
+    "name": "a rule of a shared class counts in full, another rule does not",
+    "css": ".card { padding: 4px; }\n.flex { display: flex; gap: 1px }\n.card__title, .p-2:hover > a { color: red; }\n",
+    "facts": "rule .flex{display: flex; gap: 1px}\nrule .card__title, .p-2:hover > a{color: red;}\nreads\nnames flex p-2\n"
+  },
+  {
+    "name": "comments, a source map and whitespace do not count",
+    "css": "/* banner */\n.card{padding:4px}\n\n.flex   {\r\n  display: flex; /* why */\n  gap: 1px\n}\n.card__title,\n.p-2:hover > a { color: red; }\n\n/*# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozfQ== */\n",
+    "facts": "rule .flex{display: flex; gap: 1px}\nrule .card__title, .p-2:hover > a{color: red;}\nreads\nnames flex p-2\n"
+  },
+  {
+    "name": "custom properties count wherever they are declared",
+    "css": ":root { --space: 0.25rem; color: black; }\n.progress { --size: 3rem; width: 1px }\n@media (min-width: 1px) { .card { --pad: 1px } }\n.a { --block: { x: y }; color: red }\n",
+    "facts": "var :root|--space: 0.25rem\nvar .progress|--size: 3rem\nvar @media (min-width: 1px)|.card|--pad: 1px\nvar .a|--block: { x: y }\nreads\nnames\n"
+  },
+  {
+    "name": "the custom properties read with var()",
+    "css": ".card { color: var(--text); margin: calc(var( --space ) * 2) var(--space, 1px); width: var(--) var(x) }\n.b { content: \"var(--quoted)\" }\n",
+    "facts": "reads --quoted --space --text\nnames\n"
+  },
+  {
+    "name": "context: at-rules and nested rules",
+    "css": "@media (min-width: 40rem) { @supports (display: grid) { .flex { display: grid } } }\n.card { color: red; &.p-2 { padding: 0 } .inner { --x: 1 } }\n@layer base { .other { color: blue } }\n",
+    "facts": "rule @media (min-width: 40rem)|@supports (display: grid)|.flex{display: grid}\nrule .card|&.p-2{padding: 0}\nvar .card|.inner|--x: 1\nreads\nnames flex p-2\n"
+  },
+  {
+    "name": "strings and urls are not structure",
+    "css": ".flex::after { content: \"}; /* not a comment */ {\"; background: url(data:image/svg+xml;utf8,<svg/*x*/{}>) }\n.card { background: URL( \"a  b.png\" ); content: '\\'}' }\n.p-2 { background: url(  x.png ) }\n",
+    "facts": "rule .flex::after{content: \"}; /* not a comment */ {\"; background: url(data:image/svg+xml;utf8,<svg/*x*/{}>)}\nrule .p-2{background: url(x.png )}\nreads\nnames flex p-2\n"
+  },
+  {
+    "name": "class names: escaped and non-ASCII ones count, a candidate is named",
+    "css": ".md\\:flex { display: flex }\n.\\31 0 { color: red }\n.café { color: red }\n.text-muted, .card:not(.flex) { color: gray }\na[href$=\".pdf\"] { color: red }\n.a\\{b { color: red }\n.-text-x.btn { color: red }\n",
+    "facts": "rule .md\\:flex{display: flex}\nrule .\\31 0{color: red}\nrule .café{color: red}\nrule .text-muted, .card:not(.flex){color: gray}\nrule .a\\{b{color: red}\nreads\nnames \\31 a\\{b café flex md\\:flex text-muted\n"
+  },
+  {
+    "name": "statements without rules, a last declaration without a semicolon, an unclosed comment",
+    "css": "@charset \"utf-8\";\n@import url(other.css);\n.flex { display: flex }\n.p-2 { --p: 1 } /* never closed",
+    "facts": "rule .flex{display: flex}\nrule .p-2{--p: 1}\nvar .p-2|--p: 1\nreads\nnames flex p-2\n"
+  },
+  {
+    "name": "nothing",
+    "css": "",
+    "facts": "reads\nnames\n"
+  },
+  {
+    "name": "only whitespace and comments",
+    "css": "  /* a */\n\t/* b */ ",
+    "facts": "reads\nnames\n"
+  },
+  {
+    "name": "an unclosed block cannot be read",
+    "css": ".flex { display: flex",
+    "facts": null
+  },
+  {
+    "name": "an unclosed string cannot be read",
+    "css": ".flex { content: \"x }",
+    "facts": null
+  },
+  {
+    "name": "a stray closing brace cannot be read",
+    "css": ".flex { } }",
+    "facts": null
+  },
+  {
+    "name": "an unclosed url cannot be read",
+    "css": ".flex { background: url(x.png }",
+    "facts": null
+  },
+  {
+    "name": "an unclosed parenthesis cannot be read",
+    "css": ".flex { width: calc(1px; } .p-2 { color: red }",
+    "facts": null
+  },
+  {
+    "name": "keyframes and font faces have no classes",
+    "css": "@keyframes spin { from { --angle: 0deg } 12.5% { opacity: .5 } to { transform: rotate(360deg) } }\n@font-face { font-family: X; src: url(x.woff2) }\n",
+    "facts": "var @keyframes spin|from|--angle: 0deg\nreads\nnames\n"
+  }
+]

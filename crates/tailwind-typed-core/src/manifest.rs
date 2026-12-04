@@ -53,6 +53,14 @@ pub struct Manifest {
     /// (`/`-separated), with their [`content_hash`] at generation time.
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,
+    /// Legacy stylesheets the manifest was generated from, relative to the
+    /// manifest, each with the hash of what the manifest takes from it
+    /// ([`Manifest::legacy_digest`]): other changes to them don't make it stale.
+    #[serde(default)]
+    pub legacy: BTreeMap<String, String>,
+    /// The classes in the legacy stylesheets that Tailwind has too.
+    #[serde(default)]
+    pub shared_classes: HashSet<String>,
     #[serde(skip)]
     sample_signatures: std::sync::OnceLock<Vec<u64>>,
 }
@@ -182,16 +190,38 @@ impl Manifest {
         &self.prop_sets[set as usize]
     }
 
-    /// Every file the manifest was generated from (the config and the
-    /// inputs), relative to the manifest's directory.
+    /// Every file the manifest was generated from (the config, the inputs
+    /// and the legacy stylesheets), relative to the manifest's directory.
     pub fn input_paths(&self) -> impl Iterator<Item = &str> {
-        self.config.iter().map(|c| c.path.as_str()).chain(self.inputs.keys().map(String::as_str))
+        let files = self.inputs.keys().chain(self.legacy.keys());
+        self.config.iter().map(|c| c.path.as_str()).chain(files.map(String::as_str))
+    }
+
+    /// Whether `name` could be a class Tailwind generates: a listed class, or
+    /// one that starts with a functional root. As the generator's `mayBeClass`.
+    fn may_be_class(&self, name: &str) -> bool {
+        let base = name.strip_prefix('-').unwrap_or(name);
+        self.classes.contains_key(name)
+            || self.functional.contains_key(base)
+            || base.match_indices('-').any(|(i, _)| self.functional.contains_key(&base[..i]))
+    }
+
+    /// The hash of what this manifest takes from the legacy stylesheet `css`
+    /// ([`crate::legacy::facts`]): the rules of the classes Tailwind has too,
+    /// the custom properties, and the names of the classes Tailwind may have
+    /// (every class, when legacy classes are allowed in `tw!`). `None` for a
+    /// stylesheet that can't be read.
+    pub fn legacy_digest(&self, css: &[u8]) -> Option<String> {
+        let allowed = self.config.as_ref().and_then(|c| c.fields.get("allow_legacy_classes"));
+        let all = allowed.is_some_and(|v| !v.is_null() && v != &serde_json::Value::Bool(false));
+        let facts = crate::legacy::facts(css, |n| self.shared_classes.contains(n), |n| all || self.may_be_class(n))?;
+        Some(content_hash(&facts))
     }
 
     /// Inputs that changed since the manifest was generated (for the config,
-    /// one of its recorded fields), given the manifest's directory. Missing
-    /// files are not reported: a legacy stylesheet may be a build output that
-    /// doesn't exist yet.
+    /// one of its recorded fields; for a legacy stylesheet, what the manifest
+    /// takes from it), given the manifest's directory. Missing files are not
+    /// reported: a legacy stylesheet may be a build output that doesn't exist yet.
     pub fn stale_inputs(&self, dir: &std::path::Path) -> Vec<&str> {
         let config = self.config.iter().filter(|c| {
             let Ok(text) = std::fs::read_to_string(dir.join(&c.path)) else { return false };
@@ -202,7 +232,10 @@ impl Manifest {
             .inputs
             .iter()
             .filter(|(rel, hash)| std::fs::read(dir.join(rel)).is_ok_and(|b| content_hash(&b) != **hash));
-        config.map(|c| c.path.as_str()).chain(files.map(|(rel, _)| rel.as_str())).collect()
+        let legacy = self.legacy.iter().filter(|(rel, digest)| {
+            std::fs::read(dir.join(rel)).is_ok_and(|b| self.legacy_digest(&b).as_ref() != Some(*digest))
+        });
+        config.map(|c| c.path.as_str()).chain(files.chain(legacy).map(|(rel, _)| rel.as_str())).collect()
     }
 }
 
