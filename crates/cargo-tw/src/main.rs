@@ -147,6 +147,16 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Not a command of the command line: what the generator runs (generator.rs).
+    if args == ["tw", "literals"] {
+        return match literal_ranges() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let args = match parse_args(&args) {
         Ok(Cli::Help) => {
             println!("{USAGE}");
@@ -474,6 +484,36 @@ fn literal_files(project: &Project) -> Vec<(PathBuf, String, Vec<literals::Liter
             Ok(lits) if !lits.is_empty() => out.push((path, src, lits)),
             Ok(_) => {}
             Err(e) => eprintln!("warning: skipping {}: {e}", path.display()),
+        }
+    }
+    out
+}
+
+/// `cargo-tw tw literals`, which the generator runs for the Rust files
+/// Tailwind scans: reads a JSON array of files on stdin and prints, as JSON,
+/// each one's class literals as byte ranges (`{file: [[start, end], …]}`).
+/// The generator leaves them out of what it takes the sources to spell: they
+/// are the uses the manifest is checked against.
+fn literal_ranges() -> Result<(), String> {
+    let input = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
+    let files: Vec<String> = serde_json::from_str(&input).map_err(|e| format!("unexpected input: {e}"))?;
+    println!("{}", serde_json::to_string(&ranges_of(&files)).expect("paths and numbers"));
+    Ok(())
+}
+
+/// The byte ranges of the class literals of each of `files` that has some.
+/// A file that doesn't lex is left out with a warning: its literals then
+/// count as plain strings.
+fn ranges_of(files: &[String]) -> BTreeMap<&str, Vec<(usize, usize)>> {
+    let mut out = BTreeMap::new();
+    for file in files {
+        let Ok(src) = std::fs::read_to_string(file) else { continue };
+        match literals::find(&src) {
+            Ok(lits) if !lits.is_empty() => {
+                out.insert(file.as_str(), lits.iter().map(|l| (l.start, l.end)).collect());
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("warning: {file} doesn't lex ({e}), so its tw! literals are read as plain strings"),
         }
     }
     out

@@ -140,5 +140,10 @@ fn generator(config: &Path) -> Result<Command, String> {
     let version = configured_version(config)?;
     let mut c = Command::new("node");
     c.arg(install(version.as_deref())?.join("tw-manifest.mjs")).arg(config);
+    // The generator asks this binary for the class literals of the Rust
+    // sources Tailwind scans (`tw literals`, see `literal_ranges` in main.rs).
+    if let Ok(exe) = std::env::current_exe() {
+        c.env("CARGO_TW", exe);
+    }
     Ok(c)
 }

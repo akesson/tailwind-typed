@@ -1,6 +1,6 @@
 //! Checker behaviour against tests/fixture/tw-manifest.json (Tailwind 4.1.5
 //! default theme + a legacy CSS file reproducing bugs found while migrating a real app).
-//! Regenerate the fixture: node crates/cargo-tw/generator/tw-manifest.mjs crates/tailwind-typed-core/tests/fixture/tailwind-typed.json
+//! Regenerate the fixture: cargo run -p cargo-tw -- tw manifest --config crates/tailwind-typed-core/tests/fixture/tailwind-typed.json
 
 use std::sync::OnceLock;
 use tailwind_typed_core::{check, Manifest};

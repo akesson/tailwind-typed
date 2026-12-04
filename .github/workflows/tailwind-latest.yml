@@ -20,6 +20,9 @@ env:
 jobs:
   exact:
     runs-on: ubuntu-latest
+    env:
+      # The generator asks cargo-tw for the tw! literals of Rust sources.
+      CARGO_TW: ${{ github.workspace }}/target/debug/cargo-tw
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -27,6 +30,7 @@ jobs:
           node-version: 22
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p cargo-tw
       - name: Install the latest Tailwind
         working-directory: crates/cargo-tw/generator
         run: |

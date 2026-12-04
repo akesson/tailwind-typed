@@ -3,7 +3,9 @@
 // check that the generator refuses a project whose build would read them, and
 // that its fix works.
 //
-//   node scan.test.mjs        (with this directory's node_modules installed)
+//   CARGO_TW=<the cargo-tw binary> node scan.test.mjs
+//       (with this directory's node_modules installed; the generator asks
+//       cargo-tw for the tw! literals of Rust sources)
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -152,6 +154,31 @@ const SOURCE = 'fn main() { let _ = "flex p-4"; }\n'
   const wrapped = wrap(dir, { [file]: [range('"é left-6"'), range('"top-2"')] })
   assert.deepEqual(Object.keys(wrapped), ['left-6'], 'left-6 loses its only spelling; top-2 keeps one')
   assert.ok(generate(dir, '--check').ok, 'the query writes nothing')
+  fs.rmSync(dir, { recursive: true })
+}
+
+// 6. What is inside a tw! literal is a use, not a spelling, and cargo-tw's
+//    lexer says what is inside one: a `tw!` in a comment or in a string is
+//    text that Tailwind reads, a string in a branch of a `tw_fmt!` argument is
+//    a use (the macro checks it), one in its condition is not.
+{
+  const dir = project({
+    'tailwind.css': '@import "tailwindcss" source(none);\n@source "./src";\n',
+    'tailwind-typed.json': config({ legacy: ['legacy.css'] }),
+    'legacy.css': ['left-6', 'top-2', 'right-4', 'bottom-8', 'inset-3', 'z-10'].map((c) => `.badge.${c} { color: red; }\n`).join(''),
+    'src/main.rs': [
+      '// é tw!("left-6")',
+      'const S: &str = "tw!(\\"bottom-8\\")";',
+      'const A: Tw = tw ! (/* é */ "top-2");',
+      'fn f(a: &str) -> TwString { tw_fmt!("{}", if a == "inset-3" { "right-4" } else { "" }) }',
+      '#[derive(TwVariant)] enum E { #[tw("z-10")] A }',
+    ].join('\n') + '\n',
+  })
+  const result = generate(dir)
+  assert.ok(result.ok, result.output)
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'tw-manifest.json'), 'utf8'))
+  assert.deepEqual(Object.keys(manifest.emission).sort(), ['bottom-8', 'inset-3', 'left-6'], 'spelled outside tw! literals')
+  assert.deepEqual(Object.keys(manifest.collisions).sort(), ['right-4', 'top-2', 'z-10'], 'only in tw! literals')
   fs.rmSync(dir, { recursive: true })
 }
 
