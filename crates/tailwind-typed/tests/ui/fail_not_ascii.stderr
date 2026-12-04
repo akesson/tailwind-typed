@@ -6,7 +6,7 @@ error: unknown utility `flxe`: Tailwind 4.1.5 generates nothing for it
 5 |     let _ = tw!("content-['✓'] flxe é:p-2");
   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: unknown variant `é:`; did you mean `*:`?
+error: unknown variant `é:`
          |  content-['✓'] flxe é:p-2
          |                     ^
  --> tests/ui/fail_not_ascii.rs:5:17

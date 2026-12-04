@@ -79,6 +79,18 @@ fn rejects_unknown_variants() {
     rejects("focus-within/x:flex", "focus-within/x", "unknown variant");
 }
 
+/// A suggestion is a name that the word is a typo of: one with nothing of the
+/// word in it is none.
+#[test]
+fn a_suggestion_has_something_of_the_word() {
+    let message = |input: &str| check(manifest(), input).remove(0).message;
+    assert_eq!(message("hovr:p-2"), "unknown variant `hovr:`; did you mean `hover:`?");
+    assert_eq!(message("xy:p-2"), "unknown variant `xy:`; did you mean `xl:`?");
+    // One character is as far from `*` as from anything.
+    assert_eq!(message("q:p-2"), "unknown variant `q:`");
+    assert_eq!(message("é:p-2"), "unknown variant `é:`");
+}
+
 #[test]
 fn bug1_font_medium_legacy_letter_spacing() {
     rejects("inline-flex font-medium", "font-medium", "letter-spacing: var(--letter-spacing-1)");

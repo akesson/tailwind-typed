@@ -53258,5 +53258,74 @@
  "w-4/50": [
   "width"
  ],
- "w-4/[0.3]": null
+ "w-4/[0.3]": null,
+ "@container/menü": [
+  "container-name",
+  "container-type"
+ ],
+ "bg-linear-to-r/é": [
+  "--tw-gradient-position",
+  "@supports (background-image: linear-gradient(in lab, red, red)){--tw-gradient-position}",
+  "background-image"
+ ],
+ "bg-conic/é": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "-bg-conic": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "-bg-conic/oklch": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "-bg-conic/[in_oklch]": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "-bg-conic/50": [
+  "--tw-gradient-position",
+  "background-image"
+ ],
+ "-start": null,
+ "-end": null,
+ "-start/50": null,
+ "-mt-(x)": null,
+ "-mt-()": null,
+ "-mt-(1px)": null,
+ "-mt-(--inline-x)": [
+  "margin-top"
+ ],
+ "-mt-(length:--inline-x)": [
+  "margin-top"
+ ],
+ "-mt-(foo:--inline-x)": [
+  "margin-top"
+ ],
+ "-rotate-(x)": null,
+ "-flex-(x)": null,
+ "[@x&]:flex": null,
+ "[@supports(selector(&:has(a)))]:flex": null,
+ "[&@x]:flex": [
+  "&@x{display}"
+ ],
+ "group-[@x&]:flex": null,
+ "not-[@x&]:flex": null,
+ "supports-[@x&]:flex": [
+  "@supports (@x&: var(--tw)){display}"
+ ],
+ "text-sm/2xs": [
+  "font-size",
+  "line-height"
+ ],
+ "text-sm/3xs": null,
+ "text-[10px]/2xs": [
+  "font-size",
+  "line-height"
+ ],
+ "leading-2xs": [
+  "--tw-leading",
+  "line-height"
+ ]
 }

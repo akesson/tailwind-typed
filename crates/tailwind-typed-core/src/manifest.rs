@@ -145,6 +145,10 @@ pub struct Modifier {
     /// Any word: `bg-linear-to-r/oklch`, `@container/sidebar`.
     #[serde(default)]
     pub any_word: bool,
+    /// With `any_word`: also a word with characters that are not ASCII
+    /// (`@container/menü`, before Tailwind 4.1.18).
+    #[serde(default)]
+    pub non_ascii: bool,
     pub named: Vec<String>,
     /// Versions 3 and 4: the property keys a modifier adds.
     #[serde(default)]

@@ -3,6 +3,8 @@
 
 @theme {
   --animate-marquee: marquee 30s linear infinite;
+  /* A name that starts with a digit: `text-sm/2xs` */
+  --leading-2xs: 1.1;
 }
 
 @source "./scan";

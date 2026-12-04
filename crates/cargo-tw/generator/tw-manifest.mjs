@@ -346,7 +346,8 @@ for (const [name, meta] of ds.getClassList()) {
   // that the class doesn't take (`shadow-inherit/50`), so each is asked.
   classes[name] = encode(p, ok(`${name}/50`) || (meta.modifiers ?? []).some((m) => ok(`${name}/${m}`)))
   for (const word of [...(meta.modifiers ?? []), name.slice(name.lastIndexOf('-') + 1)]) {
-    if (/^[a-z][\w-]*$/i.test(word)) modifierWords.add(word)
+    // Not a number: that is a bare value (`text-sm/6`), which `modifierFacts` asks about.
+    if (/^[a-z\d][\w-]*$/i.test(word) && !/^\d+$/.test(word)) modifierWords.add(word)
   }
 }
 
@@ -411,6 +412,8 @@ function modifierFacts(c) {
   if (takes('37.3')) m.any_decimal = true
   // Any word: a color space (`bg-linear-to-r/oklch`), a container's name (`@container/sidebar`)
   if (takes('zz')) m.any_word = true
+  // …with any character (Tailwind 4.1.18 and later: ASCII only)
+  if (m.any_word && takes('é')) m.non_ascii = true
   m.named = m.any_word ? [] : [...modifierWords].filter(takes).sort()
   const modifier = [...(fraction ? [] : ['50']), ...m.named, '[0.3]', '(--x)'].find(takes)
   const [without, to] = [props(c), modifier === undefined ? null : props(`${c}/${modifier}`)]

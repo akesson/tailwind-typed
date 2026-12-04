@@ -321,7 +321,7 @@ pub fn resolve(m: &Manifest, utility: &str) -> Result<Props, String> {
         Some(Err(e)) => e,
         None => None,
     };
-    if let Some(result) = root_alone(m, name, negative, modifier, base) {
+    if let Some(result) = root_alone(m, base, modifier) {
         return result;
     }
 
@@ -349,21 +349,16 @@ fn class_with_modifier(m: &Manifest, base: &str, name: &str, modifier: &str) -> 
     })
 }
 
-/// `rounded`, `shadow/50`: a functional root on its own (`name`), where it is one.
-fn root_alone(
-    m: &Manifest,
-    name: &str,
-    negative: bool,
-    modifier: Option<&str>,
-    base: &str,
-) -> Option<Result<Props, String>> {
-    let f = m.functional.get(name).filter(|_| !negative)?;
+/// `rounded`, `shadow/50`: a functional root on its own (`base`), where it is
+/// one. `-bg-conic` is a root of its own, under its name with the `-`.
+fn root_alone(m: &Manifest, base: &str, modifier: Option<&str>) -> Option<Result<Props, String>> {
+    let f = m.functional.get(base)?;
     let alone = f.alone?;
     // A manifest of an earlier format doesn't say whether it takes one.
     let takes_modifier = f.modifier.is_some() || f.mod_ok.iter().any(|s| s == "alone");
     Some(match modifier {
         Some(md) if takes_modifier => {
-            with_modifier(m, name, known(m, alone), md, base).map_err(Option::unwrap_or_default)
+            with_modifier(m, base, known(m, alone), md, base).map_err(Option::unwrap_or_default)
         }
         Some(md) => Err(format!("`{base}` does not take a modifier (`/{md}`)")),
         None => Ok(known(m, alone)),
@@ -530,21 +525,26 @@ fn variable_value(
     inner: &str,
     negative: bool,
 ) -> Result<Props, Option<String>> {
-    if negative {
-        return f.neg.get("var").map(|&s| known(m, s)).ok_or(None);
+    let neg = if negative { "-" } else { "" };
+    let var = if negative { f.neg.get("var").copied() } else { f.var };
+    // `-flex-(…)`: no utility, whatever is in the parentheses.
+    if negative && var.is_none() {
+        return Err(None);
     }
     if inner.starts_with("--") {
-        return f.var.map(|s| known(m, s)).ok_or(None);
+        return var.map(|s| known(m, s)).ok_or(None);
     }
     // `bg-(color:--x)`
     match inner.split_once(':').filter(|(_, var)| var.starts_with("--")) {
-        Some(("", _)) => Err(Some(format!("`{root}-({inner})`: there is no type before the `:`"))),
+        Some(("", _)) => Err(Some(format!("`{neg}{root}-({inner})`: there is no type before the `:`"))),
+        // `-mt-(length:--x)`: a negative one is the same whatever the type.
+        Some(_) if negative => var.map(|s| known(m, s)).ok_or(None),
         Some((hint, _)) => match hinted(m, &f.var_typed, hint) {
             Some(s) => Ok(known(m, s)),
             None if f.var.is_some() => Err(Some(format!("`{root}-` does not accept a `{hint}` variable"))),
             None => Err(None),
         },
-        None => Err(Some(format!("`({inner})` must be a CSS variable, like `{root}-(--my-var)`"))),
+        None => Err(Some(format!("`({inner})` must be a CSS variable, like `{neg}{root}-(--my-var)`"))),
     }
 }
 
@@ -731,7 +731,9 @@ fn modifier_ok(md: &Modifier, modifier: &str) -> bool {
         return md.var;
     }
     // A color space, a container's name: Tailwind takes the word as it is.
-    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '%') || !c.is_ascii();
+    // (Since Tailwind 4.1.18 not one with a character that isn't ASCII.)
+    let word =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '%') || (md.non_ascii && !c.is_ascii());
     if md.any_word && !modifier.is_empty() && modifier.chars().all(word) {
         return true;
     }
@@ -748,7 +750,7 @@ fn modifier_ok(md: &Modifier, modifier: &str) -> bool {
 
 fn check_variant(m: &Manifest, v: &str) -> Result<(), String> {
     if let Some(rest) = v.strip_prefix('[') {
-        return if rest.strip_suffix(']').is_some_and(arbitrary_variant_ok) {
+        return if rest.strip_suffix(']').is_some_and(arbitrary_selector_ok) {
             Ok(())
         } else {
             Err(format!("malformed arbitrary variant `{v}:`"))
@@ -807,6 +809,13 @@ fn arbitrary_variant_ok(inner: &str) -> bool {
     !blank(inner) && well_formed(inner, true)
 }
 
+/// A variant that is all `[…]` (`[&:hover]:`, the child in `group-[&:hover]:`):
+/// Tailwind takes no at-rule with a `&` in it (`[@supports(selector(&:has(a)))]:`).
+/// As the value of a variant it does (`supports-[@x&]:`).
+fn arbitrary_selector_ok(inner: &str) -> bool {
+    !(inner.starts_with('@') && inner.contains('&')) && arbitrary_variant_ok(inner)
+}
+
 /// What follows a functional variant's name: `data-open`, but `@md` (Tailwind's rule).
 fn variant_sep(name: &str) -> &'static str {
     if name == "@" {
@@ -818,7 +827,7 @@ fn variant_sep(name: &str) -> &'static str {
 
 fn child_variant_ok(m: &Manifest, parent: &VariantInfo, child: &str) -> bool {
     if let Some(rest) = child.strip_prefix('[') {
-        return parent.arbitrary && rest.strip_suffix(']').is_some_and(arbitrary_variant_ok);
+        return parent.arbitrary && rest.strip_suffix(']').is_some_and(arbitrary_selector_ok);
     }
     // The child's own name, as registered (`hover`, `data`, `group`, `@min`)
     let child_name = m
@@ -1064,7 +1073,8 @@ pub fn suggest<'a>(word: &str, names: impl Iterator<Item = &'a str>) -> Option<&
     names
         .filter(|n| n.len().abs_diff(word.len()) <= max)
         .map(|n| (levenshtein(word, n), n))
-        .filter(|(d, _)| *d <= max)
+        // Not a name that has nothing of the word left: `x:` is no typo of `*:`.
+        .filter(|(d, n)| *d <= max && *d < word.chars().count().max(n.chars().count()))
         .min_by(|a, b| a.0.cmp(&b.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(b.1)))
         .map(|(_, n)| n)
 }
