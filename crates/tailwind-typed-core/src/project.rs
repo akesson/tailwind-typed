@@ -47,6 +47,23 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
+/// `to` as seen from the directory `from`, with `..` where it is outside; `to`
+/// as it is when they share no more than the filesystem root (or not even
+/// that: another drive). For messages.
+pub fn relative(from: &Path, to: &Path) -> PathBuf {
+    let shared = from.components().zip(to.components()).take_while(|(a, b)| a == b).count();
+    if shared <= 1 && to.strip_prefix(from).is_err() {
+        return to.to_path_buf();
+    }
+    let up = from.components().skip(shared).map(|_| Component::ParentDir);
+    let path: PathBuf = up.chain(to.components().skip(shared)).collect();
+    if path.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        path
+    }
+}
+
 /// The project config that `config` stands for, with its content: `config`
 /// itself, or for a link, the config it names (a `tailwind-typed.json`, or the
 /// directory of one).
@@ -148,6 +165,16 @@ mod tests {
         assert_eq!(shop.manifest, root.join("apps/shop/gen/m.json"));
         assert_eq!(of("bare/src"), Project { config: None, manifest: root.join("bare/tw-manifest.json"), link: None });
         assert_eq!(project_of(Path::new("/")).unwrap(), None);
+    }
+
+    #[test]
+    fn relative_paths_go_up_where_needed() {
+        let rel = |from: &str, to: &str| relative(Path::new(from), Path::new(to)).to_string_lossy().replace('\\', "/");
+        assert_eq!(rel("/ws/apps/shop", "/ws/apps/shop/src/main.rs"), "src/main.rs");
+        assert_eq!(rel("/ws/crates/pages/cart", "/ws/apps/shop/src/main.rs"), "../../../apps/shop/src/main.rs");
+        assert_eq!(rel("/ws", "/ws"), ".");
+        assert_eq!(rel("/ws", "/elsewhere/x.rs"), "/elsewhere/x.rs");
+        assert_eq!(rel("", "src/main.rs"), "src/main.rs");
     }
 
     #[test]

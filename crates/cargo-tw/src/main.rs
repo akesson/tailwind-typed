@@ -8,7 +8,8 @@
 //! cargo tw lint                           list rsx `class:` strings nothing checks
 //! cargo tw migrate [--check]              wrap the rsx `class:` strings that pass the check in `tw!`
 //! cargo tw dead                           legacy CSS classes no source mentions (needs Node)
-//! cargo tw check                          every `--check` above, plus `lint` if enabled: for CI
+//! cargo tw check [--all]                  every `--check` above, plus `lint` if enabled: for CI
+//!                                         (`--all`: for every project in the Cargo workspace)
 //! cargo tw install                        install the generator for the configured Tailwind (needs Node)
 //! ```
 //!
@@ -37,7 +38,8 @@ commands:
   lint                           list rsx `class:` strings nothing checks
   migrate [--check]              wrap the rsx `class:` strings that pass the check in `tw!`
   dead                           legacy CSS classes no source mentions (needs Node)
-  check                          every `--check` above, plus `lint` if enabled: for CI
+  check [--all]                  every `--check` above, plus `lint` if enabled: for CI;
+                                 `--all` checks every project in the Cargo workspace
   install                        install the generator for the configured Tailwind
                                  into the user cache (needs Node), e.g. in a CI image
 
@@ -63,6 +65,7 @@ struct Args {
     input: Option<PathBuf>,
     check: bool,
     report: bool,
+    all: bool,
 }
 
 /// The flags `cmd` takes besides `--config`; `None` for an unknown command.
@@ -71,7 +74,8 @@ fn command_flags(cmd: &str) -> Option<&'static [&'static str]> {
         "init" => &["--input"],
         "manifest" => &["--check", "--report"],
         "fmt" | "inline" | "migrate" => &["--check"],
-        "lint" | "dead" | "check" | "install" => &[],
+        "check" => &["--all"],
+        "lint" | "dead" | "install" => &[],
         _ => return None,
     })
 }
@@ -91,7 +95,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     if args.iter().any(|a| a == "-V" || a == "--version") {
         return Ok(Cli::Version);
     }
-    let (mut cmd, mut config, mut input, mut check, mut report) = (None, None, None, false, false);
+    let (mut cmd, mut config, mut input, mut check, mut report, mut all) = (None, None, None, false, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str, slot: &mut Option<PathBuf>| -> Result<(), String> {
@@ -108,10 +112,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         };
         match a.as_str() {
             "--config" => value("--config", &mut config)?,
-            "--input" | "--check" | "--report" if cmd.is_none() => {
+            "--input" | "--check" | "--report" | "--all" if cmd.is_none() => {
                 return Err(format!("`{a}` before the command; it goes after it"))
             }
-            flag @ ("--input" | "--check" | "--report") => {
+            flag @ ("--input" | "--check" | "--report" | "--all") => {
                 let c: &str = cmd.as_deref().expect("the arm above takes `None`");
                 if !command_flags(c).expect("checked when set").contains(&flag) {
                     return Err(format!("`cargo tw {c}` doesn't take `{flag}`"));
@@ -119,6 +123,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                 match flag {
                     "--input" => value("--input", &mut input)?,
                     "--check" => check = true,
+                    "--all" => all = true,
                     _ => report = true,
                 }
             }
@@ -133,7 +138,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         }
     }
     let cmd = cmd.ok_or("no command given")?;
-    Ok(Cli::Run(Args { cmd, config, input, check, report }))
+    Ok(Cli::Run(Args { cmd, config, input, check, report, all }))
 }
 
 fn main() -> ExitCode {
@@ -166,6 +171,9 @@ fn main() -> ExitCode {
 fn run(args: Args) -> Result<bool, String> {
     if args.cmd == "init" {
         return init(args.config, args.input);
+    }
+    if args.all {
+        return check_workspace(args.config);
     }
     let config = match args.config {
         Some(c) => c,
@@ -207,6 +215,8 @@ struct Project {
     /// `tailwind-typed.json` links to this project: the macro checks their
     /// crates against this project's manifest.
     linked: Vec<PathBuf>,
+    /// The directory the command is run in: messages name files as seen from it.
+    cwd: PathBuf,
 }
 
 impl Project {
@@ -226,7 +236,9 @@ impl Project {
                 Err(e) => eprintln!("warning: {e}"),
             }
         }
-        Ok(Project { config, root, linked })
+        // A directory that is gone can't be canonical: then paths stay absolute.
+        let cwd = std::env::current_dir().ok().and_then(|d| canonical(&d).ok()).unwrap_or_default();
+        Ok(Project { config, root, linked, cwd })
     }
 
     /// The project's source files with one of `exts`, honoring .gitignore: the
@@ -247,9 +259,9 @@ impl Project {
         files
     }
 
-    /// `p` relative to the project's directory, for messages.
-    fn rel<'a>(&self, p: &'a Path) -> std::borrow::Cow<'a, str> {
-        rel(&self.root, p)
+    /// `p` as seen from the directory the command is run in, for messages.
+    fn rel(&self, p: &Path) -> String {
+        rel(&self.cwd, p)
     }
 }
 
@@ -354,18 +366,9 @@ fn literal_files(project: &Project) -> Vec<(PathBuf, String, Vec<literals::Liter
     out
 }
 
-/// `p` relative to `root`, with `..` when it is outside (a linked crate).
-fn rel<'a>(root: &Path, p: &'a Path) -> std::borrow::Cow<'a, str> {
-    if let Ok(inside) = p.strip_prefix(root) {
-        return inside.to_string_lossy();
-    }
-    let shared = root.components().zip(p.components()).take_while(|(a, b)| a == b).count();
-    // Only the filesystem root (or not even that: another drive) in common.
-    if shared <= 1 {
-        return p.to_string_lossy();
-    }
-    let up = root.components().skip(shared).map(|_| std::path::Component::ParentDir);
-    up.chain(p.components().skip(shared)).collect::<PathBuf>().to_string_lossy().into_owned().into()
+/// `p` as seen from the directory `from`, with `..` when it is outside.
+fn rel(from: &Path, p: &Path) -> String {
+    project::relative(from, p).to_string_lossy().into_owned()
 }
 
 fn line_of(src: &str, byte: usize) -> usize {
@@ -552,15 +555,15 @@ fn inline(project: &Project, check: bool) -> Result<bool, String> {
         "/* Generated by `cargo tw inline` from the tw!/tw_fmt!/#[tw] literals; do not edit. */\n@source inline(\"{list}\");\n"
     );
     if std::fs::read_to_string(&out).is_ok_and(|current| current == css) {
-        println!("{} is up to date ({} classes)", rel(root, &out), classes.len());
+        println!("{} is up to date ({} classes)", project.rel(&out), classes.len());
         return Ok(true);
     }
     if check {
-        eprintln!("{} is stale; run `cargo tw inline`", rel(root, &out));
+        eprintln!("{} is stale; run `cargo tw inline`", project.rel(&out));
         return Ok(false);
     }
     std::fs::write(&out, css).map_err(at(&out))?;
-    println!("wrote {} ({} classes)", rel(root, &out), classes.len());
+    println!("wrote {} ({} classes)", project.rel(&out), classes.len());
     Ok(true)
 }
 
@@ -709,19 +712,71 @@ fn wrappable(src: &str, attr: &literals::Attribute, error: impl Fn(&str) -> Opti
 /// doesn't. Strings with `{…}` (rsx formatting) or that fail the check are
 /// listed and left alone, with the other strings of their attribute.
 fn migrate(project: &Project, check: bool) -> Result<bool, String> {
-    let manifest = load_manifest(&project.config)?.ok_or("no manifest yet; run `cargo tw manifest` first")?;
-    let error = |v: &str| tailwind_typed_core::check(&manifest, v).first().map(|d| d.message.clone());
-    let (mut wrapped, mut left) = (0, 0);
-    let mut edited = Vec::new();
+    let mut manifest = load_manifest(&project.config)?.ok_or("no manifest yet; run `cargo tw manifest` first")?;
+    let error = |m: &tailwind_typed_core::Manifest, v: &str| {
+        tailwind_typed_core::check(m, v).first().map(|d| d.message.clone())
+    };
+    // (file, source, its class attributes, whether each can be wrapped)
+    let mut files = Vec::new();
     for path in project.sources(&["rs"]) {
         let Ok(src) = std::fs::read_to_string(&path) else { continue };
         if !src.contains("class") {
             continue;
         }
         let Ok((found, _)) = literals::raw_classes(&src) else { continue };
+        let verdicts: Vec<_> = found.iter().map(|attr| wrappable(&src, attr, |v| error(&manifest, v))).collect();
+        files.push((path, src, found, verdicts));
+    }
+
+    // A plain string is a spelling Tailwind emits the class for; a wrapped one
+    // is a checked use. So wrapping the last plain spelling of a class with an
+    // emission hazard turns the hazard into an error in the next manifest: ask
+    // the generator what the collisions are once these strings are wrapped,
+    // and leave the strings that then fail.
+    let spells_hazard = |src: &str, attr: &literals::Attribute| {
+        attr.literals
+            .iter()
+            .filter_map(|r| literals::value(&src[r.clone()]))
+            .any(|v| v.split_whitespace().any(|c| manifest.emission.contains_key(c)))
+    };
+    // file -> the byte ranges of the strings to wrap
+    let mut wrapping = std::collections::BTreeMap::new();
+    let mut hazard = false;
+    for (path, src, found, verdicts) in &files {
+        let ok: Vec<_> = found.iter().zip(verdicts).filter(|(_, v)| v.is_ok()).map(|(attr, _)| attr).collect();
+        hazard |= ok.iter().any(|attr| spells_hazard(src, attr));
+        let ranges: Vec<_> = ok.iter().flat_map(|attr| &attr.literals).map(|r| (r.start, r.end)).collect();
+        if !ranges.is_empty() {
+            wrapping.insert(path.to_string_lossy().into_owned(), ranges);
+        }
+    }
+    if hazard {
+        let json = serde_json::to_string(&wrapping).expect("paths and numbers");
+        manifest.collisions = serde_json::from_str(&generator::query(&project.config, "--wrap", &json)?)
+            .map_err(|e| format!("unexpected --wrap output: {e}"))?;
+        let wrapped_error = |v: &str| {
+            error(&manifest, v).map(|e| {
+                format!(
+                    "once the plain strings are wrapped, {e}. Fix the legacy rule, or list the class in \
+                     \"allow_collisions\" and migrate again"
+                )
+            })
+        };
+        for (_, src, found, verdicts) in &mut files {
+            for (attr, verdict) in found.iter().zip(verdicts) {
+                if verdict.is_ok() {
+                    *verdict = wrappable(src, attr, wrapped_error);
+                }
+            }
+        }
+    }
+
+    let (mut wrapped, mut left) = (0, 0);
+    let mut edited = Vec::new();
+    for (path, src, found, verdicts) in files {
         let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-        for attr in &found {
-            match wrappable(&src, attr, error) {
+        for (attr, verdict) in found.iter().zip(verdicts) {
+            match verdict {
                 Ok(()) => {
                     for r in &attr.literals {
                         let token = &src[r.clone()];
@@ -896,7 +951,7 @@ fn init(config: Option<PathBuf>, input: Option<PathBuf>) -> Result<bool, String>
                     eprintln!(
                         "using {}; also found {} (pass --input to choose)",
                         rel(&dir, first),
-                        rest.iter().map(|p| rel(&dir, p).into_owned()).collect::<Vec<_>>().join(", ")
+                        rest.iter().map(|p| rel(&dir, p)).collect::<Vec<_>>().join(", ")
                     );
                     first.clone()
                 }
@@ -916,24 +971,23 @@ fn init(config: Option<PathBuf>, input: Option<PathBuf>) -> Result<bool, String>
     std::fs::write(&config, cfg).map_err(at(&config))?;
     println!("wrote {}", config.display());
     let config = canonical(&config)?;
-    if !generator::run(&config, &[])? {
-        return Ok(false);
-    }
+    let generated = generator::run(&config, &[])?;
     let version = match installed {
         Some(_) => {
             format!("\"tailwind_version\" is {version}, from node_modules: change it if your build uses another")
         }
         None => format!("set \"tailwind_version\" to the Tailwind your build uses (now {version})"),
     };
+    let fix = if generated { "" } else { "- fix the error above, then run `cargo tw manifest`\n  " };
     println!(
         "\nnext:\n  \
-         - {version}\n  \
+         {fix}- {version}\n  \
          - other CSS loaded beside Tailwind (an existing stylesheet)? list the compiled file in \"legacy\", \
          so `tw!` reports the classes it changes\n  \
          - add `tailwind-typed` to your crates (features = [\"dioxus\"] for rsx)\n  \
          - in CI: `cargo tw check`"
     );
-    Ok(true)
+    Ok(generated)
 }
 
 /// The version of the `tailwindcss` package installed for `dir`: the nearest
@@ -989,23 +1043,22 @@ fn compare_versions(ours: &str, theirs: &str) -> Versions {
 /// `Cargo.lock`) goes with this cargo-tw: the macro reads the manifest this
 /// tool writes, so they are released together. No lockfile or no such
 /// dependency: nothing to compare.
-fn versions_match(root: &Path) -> bool {
+fn versions_match(project: &Project) -> bool {
     let ours = env!("CARGO_PKG_VERSION");
-    let Some(lock) = root.ancestors().map(|d| d.join("Cargo.lock")).find(|p| p.is_file()) else { return true };
+    let Some(lock) = project.root.ancestors().map(|d| d.join("Cargo.lock")).find(|p| p.is_file()) else { return true };
+    let shown = project.rel(&lock);
     let Ok(text) = std::fs::read_to_string(&lock) else { return true };
     let mut ok = true;
     for theirs in locked_versions(&text, "tailwind-typed") {
         match compare_versions(ours, theirs) {
             Versions::Same => {}
             Versions::Patch => eprintln!(
-                "warning: {} has tailwind-typed {theirs}, this is cargo-tw {ours}; install the same version",
-                lock.display()
+                "warning: {shown} has tailwind-typed {theirs}, this is cargo-tw {ours}; install the same version"
             ),
             Versions::Incompatible => {
                 eprintln!(
-                    "error: {} has tailwind-typed {theirs}, but this is cargo-tw {ours}. They are released together: \
-                     install cargo-tw {theirs} (`cargo install cargo-tw@{theirs}`), or update the dependency",
-                    lock.display()
+                    "error: {shown} has tailwind-typed {theirs}, but this is cargo-tw {ours}. They are released \
+                     together: install cargo-tw {theirs} (`cargo install cargo-tw@{theirs}`), or update the dependency"
                 );
                 ok = false;
             }
@@ -1020,7 +1073,7 @@ fn versions_match(root: &Path) -> bool {
 fn check_all(project: &Project) -> Result<bool, String> {
     let config = &project.config;
     let cfg = read_config(config)?;
-    let mut ok = versions_match(&project.root);
+    let mut ok = versions_match(project);
     ok &= generator::run(config, &["--check"])?;
     ok &= fmt(project, true)?;
     if cfg.get("inline").is_some() {
@@ -1029,7 +1082,116 @@ fn check_all(project: &Project) -> Result<bool, String> {
     if cfg.get("lint").and_then(|v| v.as_bool()) == Some(true) {
         ok &= lint(project)?;
     }
+    if let Some(metadata) = cargo_metadata(&project.root) {
+        for (krate, app, other) in compiled_elsewhere(&metadata, &project.config) {
+            eprintln!(
+                "warning: `{krate}` is checked against this project ({}), but `{app}` compiles it too and builds \
+                 its CSS from {}: a class that only this project has is missing there",
+                project.rel(&project.config),
+                project.rel(&other)
+            );
+        }
+    }
     Ok(ok)
+}
+
+/// `cargo tw check` for every project in the Cargo workspace of `config` (or
+/// of the current directory).
+fn check_workspace(config: Option<PathBuf>) -> Result<bool, String> {
+    let cwd = canonical(&std::env::current_dir().map_err(|e| e.to_string())?)?;
+    let start = match &config {
+        Some(c) => canonical(c)?.parent().expect("a file has a parent").to_path_buf(),
+        None => cwd.clone(),
+    };
+    let origin = workspace_root(&start).unwrap_or(start);
+    let mut ok = true;
+    let mut projects = Vec::new();
+    for config in files_named(&origin, CONFIG_FILE) {
+        match project::resolve_config(&config) {
+            Ok((target, _)) if target == config => projects.push(config),
+            Ok(_) => {} // a link
+            Err(e) => {
+                eprintln!("error: {e}");
+                ok = false;
+            }
+        }
+    }
+    if projects.is_empty() {
+        return Err(format!("no tailwind-typed.json under {}", origin.display()));
+    }
+    projects.sort();
+    for (i, config) in projects.into_iter().enumerate() {
+        println!("{}{}:", if i > 0 { "\n" } else { "" }, rel(&cwd, &config));
+        ok &= check_all(&Project::new(config)?)?;
+    }
+    Ok(ok)
+}
+
+/// The crates checked against the project `config` (canonical) that an app of
+/// another project compiles too, as (crate, app, the app's config): the app's
+/// CSS may lack a class that this project has. An app is a package with a
+/// binary or `cdylib` target; a project whose directory is above the app's
+/// project is what every app under it shares, so that is fine. `metadata` is
+/// `cargo metadata --no-deps`: the workspace's packages with their declared
+/// dependencies (every normal one counts, optional or not).
+fn compiled_elsewhere(metadata: &serde_json::Value, config: &Path) -> Vec<(String, String, PathBuf)> {
+    struct Package<'a> {
+        name: &'a str,
+        dir: PathBuf,
+        /// Directories of its normal path dependencies.
+        deps: Vec<PathBuf>,
+        app: bool,
+        uses_tw: bool,
+        /// Its project's config.
+        project: Option<PathBuf>,
+    }
+    let packages: Vec<Package> = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let dir = canonical(Path::new(p["manifest_path"].as_str()?).parent()?).ok()?;
+            let deps = p["dependencies"].as_array()?;
+            let kinds = |t: &serde_json::Value| {
+                t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "bin" || k == "cdylib"))
+            };
+            Some(Package {
+                name: p["name"].as_str()?,
+                deps: deps
+                    .iter()
+                    .filter(|d| d["kind"].is_null())
+                    .filter_map(|d| canonical(Path::new(d["path"].as_str()?)).ok())
+                    .collect(),
+                app: p["targets"].as_array().is_some_and(|t| t.iter().any(kinds)),
+                uses_tw: deps.iter().any(|d| d["name"] == "tailwind-typed"),
+                project: project::project_of(&dir).ok().flatten().and_then(|p| canonical(&p.config?).ok()),
+                dir,
+            })
+        })
+        .collect();
+    let root = config.parent().expect("a file has a parent");
+    let mut found = BTreeSet::new();
+    for app in packages.iter().filter(|p| p.app) {
+        let Some(other) = app.project.as_ref().filter(|other| !other.parent().is_some_and(|dir| dir.starts_with(root)))
+        else {
+            continue;
+        };
+        // Everything the app compiles, through path dependencies.
+        let mut reached: Vec<&Package> = vec![app];
+        let mut at = 0;
+        while let Some(package) = reached.get(at).copied() {
+            at += 1;
+            for dep in packages.iter().filter(|d| package.deps.contains(&d.dir)) {
+                if !reached.iter().any(|r| r.dir == dep.dir) {
+                    reached.push(dep);
+                }
+            }
+        }
+        for krate in reached.into_iter().filter(|k| k.uses_tw && k.project.as_deref() == Some(config)) {
+            found.insert((krate.name.to_string(), app.name.to_string(), other.clone()));
+        }
+    }
+    found.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -1065,7 +1227,9 @@ mod tests {
                 ("other/tailwind-typed.json", r#"{ "project": "../elsewhere" }"#),
             ],
         );
-        let project = |config: &str| super::Project::new(root.join(config)).unwrap();
+        // As run in the workspace root.
+        let project =
+            |config: &str| super::Project { cwd: root.clone(), ..super::Project::new(root.join(config)).unwrap() };
         let names = |p: &super::Project, files: Vec<std::path::PathBuf>| -> Vec<String> {
             files.iter().map(|f| p.rel(f).replace('\\', "/")).collect()
         };
@@ -1075,7 +1239,71 @@ mod tests {
         // The app, from its own directory: its files and the linked crates'.
         let app = project("app/tailwind-typed.json");
         assert_eq!(app.linked, [root.join("pages")]);
-        assert_eq!(names(&app, app.sources(&["rs"])), ["src/lib.rs", "../pages/cart/src/lib.rs"]);
+        assert_eq!(names(&app, app.sources(&["rs"])), ["app/src/lib.rs", "pages/cart/src/lib.rs"]);
+        // Run inside a linked crate: files are named as seen from there.
+        let inside = super::Project { cwd: root.join("pages/cart"), ..project("app/tailwind-typed.json") };
+        assert_eq!(names(&inside, inside.sources(&["rs"])), ["../../app/src/lib.rs", "src/lib.rs"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn finds_crates_that_another_app_compiles_too() {
+        let root = tree(
+            "elsewhere",
+            &[
+                ("tailwind-typed.json", "{}"),
+                ("ui/src/lib.rs", ""),
+                ("apps/shop/tailwind-typed.json", "{}"),
+                ("apps/shop/src/main.rs", ""),
+                ("apps/admin/tailwind-typed.json", "{}"),
+                ("apps/admin/src/main.rs", ""),
+                ("apps/docs/src/main.rs", ""),
+                ("pages/tailwind-typed.json", r#"{ "project": "../apps/shop" }"#),
+                ("pages/cart/src/lib.rs", ""),
+                ("pages/summary/src/lib.rs", ""),
+                ("pages/plain/src/lib.rs", ""),
+                ("feature/src/lib.rs", ""),
+            ],
+        );
+        let package = |name: &str, dir: &str, kind: &str, deps: &[&str]| {
+            let dep = |d: &&str| match d.strip_prefix("dev:") {
+                Some(d) => serde_json::json!({ "name": d, "kind": "dev", "path": root.join(d) }),
+                None if *d == "tailwind-typed" => serde_json::json!({ "name": d, "kind": null }),
+                None => serde_json::json!({ "name": d, "kind": null, "path": root.join(d) }),
+            };
+            serde_json::json!({
+                "name": name,
+                "manifest_path": root.join(dir).join("Cargo.toml"),
+                "targets": [{ "kind": [kind] }],
+                "dependencies": deps.iter().map(dep).collect::<Vec<_>>(),
+            })
+        };
+        let metadata = serde_json::json!({ "packages": [
+            package("ui", "ui", "lib", &["tailwind-typed"]),
+            package("cart", "pages/cart", "lib", &["tailwind-typed", "ui"]),
+            package("summary", "pages/summary", "lib", &["tailwind-typed"]),
+            package("plain", "pages/plain", "lib", &[]),
+            // a shared crate that pulls in a shop page
+            package("feature", "feature", "lib", &["tailwind-typed", "pages/summary", "pages/plain"]),
+            package("shop", "apps/shop", "bin", &["tailwind-typed", "pages/cart", "pages/summary", "feature"]),
+            package("admin", "apps/admin", "cdylib", &["tailwind-typed", "feature", "dev:pages/cart"]),
+            // an app of the root project
+            package("docs", "apps/docs", "bin", &["tailwind-typed", "pages/summary", "ui"]),
+        ]});
+        let found = |config: &str| super::compiled_elsewhere(&metadata, &root.join(config));
+        // `summary` is linked to the shop, but admin (through `feature`) and
+        // docs compile it; `cart` is only a dev-dependency of admin, and
+        // `plain` has no `tw!`.
+        assert_eq!(
+            found("apps/shop/tailwind-typed.json"),
+            [
+                ("summary".to_string(), "admin".to_string(), root.join("apps/admin/tailwind-typed.json")),
+                ("summary".to_string(), "docs".to_string(), root.join("tailwind-typed.json")),
+            ]
+        );
+        // What the root project checks is shared by the apps under it.
+        assert_eq!(found("tailwind-typed.json"), []);
+        assert_eq!(found("apps/admin/tailwind-typed.json"), []);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1157,6 +1385,7 @@ mod tests {
             }))
         );
         assert_eq!(parse("lint"), Ok(Cli::Run(run("lint"))));
+        assert_eq!(parse("tw check --all"), Ok(Cli::Run(Args { all: true, ..run("check") })));
     }
 
     #[test]
@@ -1165,6 +1394,7 @@ mod tests {
         assert_eq!(err("tw fmt --chekc"), "unknown flag `--chekc`");
         assert_eq!(err("lint --check"), "`cargo tw lint` doesn't take `--check`");
         assert_eq!(err("fmt --report"), "`cargo tw fmt` doesn't take `--report`");
+        assert_eq!(err("fmt --all"), "`cargo tw fmt` doesn't take `--all`");
         assert_eq!(err("manifest --input x.css"), "`cargo tw manifest` doesn't take `--input`");
         assert_eq!(err("fmt src/main.rs"), "unexpected argument `src/main.rs`");
         assert_eq!(err("frmt"), "unknown command `frmt`");

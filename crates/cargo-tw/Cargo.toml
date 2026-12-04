@@ -8,6 +8,7 @@ repository.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories = ["development-tools::cargo-plugins", "web-programming"]
+exclude = ["generator/*.test.mjs"]
 
 [dependencies]
 tailwind-typed-core = { workspace = true, features = ["syn"] }

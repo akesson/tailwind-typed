@@ -78,6 +78,8 @@ jobs:
           F=crates/tailwind-typed-core/tests/fixture
           cat $F/corpus.txt $F/variants.txt | node crates/cargo-tw/generator/tw-manifest.mjs $F/tailwind-typed.json --resolve > /tmp/exact.json
           diff -q $F/exact.json /tmp/exact.json
+      - name: A build that would read the manifest or the config is refused
+        run: node crates/cargo-tw/generator/scan.test.mjs
 
   # The checker against other Tailwind versions a project can pin (`tailwind_version`):
   # a manifest and real answers generated with that version, compared by tests/exact.rs.
@@ -108,6 +110,8 @@ jobs:
         env:
           TW_EXACT_MANIFEST: /tmp/tw-manifest.json
           TW_EXACT_JSON: /tmp/exact.json
+      - name: A build that would read the manifest or the config is refused
+        run: node crates/cargo-tw/generator/scan.test.mjs
 
   # cargo-tw and the checker on Windows (paths, line endings, npm.cmd).
   windows:

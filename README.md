@@ -167,7 +167,9 @@ Nothing is a hand-written table. `crates/cargo-tw/generator/tw-manifest.mjs` loa
     yet, so the `tw!` use would be the first. If Tailwind's own scanner (`@tailwindcss/oxide`,
     same `@source` config, contents of `tw!` literals ignored) already finds the class in the
     sources, the rule is emitted anyway. That case goes into the manifest's `emission` section,
-    printed by `--report`.
+    printed by `--report`. Only `@source` and `source(…)` directories are scanned for this: what
+    Tailwind finds by automatic detection depends on the directory it is run in, so a project
+    without `@source` gets the error although a plain string spells the class.
 
   Because of the emission check, the manifest depends on whether the sources spell those few
   classes outside `tw!`. Adding or removing the last such spelling makes it stale.
@@ -192,11 +194,11 @@ disagreements.
    together, and `cargo tw check` fails when they differ):
 
    ```sh
-   cargo binstall cargo-tw@0.1.1          # prebuilt binary (Linux, macOS, Windows)
-   cargo install cargo-tw@0.1.1 --locked  # or built from source
+   cargo binstall cargo-tw@0.1.2          # prebuilt binary (Linux, macOS, Windows)
+   cargo install cargo-tw@0.1.2 --locked  # or built from source
    ```
 
-   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.1.1 cargo-tw`
+   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.1.2 cargo-tw`
    (`cargo binstall --git … cargo-tw` for the binary).
 
    It embeds the Node generator and installs `tailwindcss` and `@tailwindcss/oxide` of the version in
@@ -210,8 +212,24 @@ disagreements.
    Tailwind's design-system API is unstable, so a minor version outside 4.1 to 4.3 prints a warning,
    and a version without that API is an error; this repository's CI compares the checker with the
    newest Tailwind release every week.
-2. In the workspace root, `cargo tw init` finds the stylesheet that imports Tailwind, writes
-   `tailwind-typed.json` and generates the manifest. A full config:
+2. Keep Tailwind from reading the two files this tool adds. Tailwind scans every file under its
+   sources for class names, and the manifest lists every Tailwind class: a build that reads it
+   emits them all (4.4 MB of CSS instead of 4.5 KB in a small project). In the stylesheet that
+   imports Tailwind:
+
+   ```css
+   @import "tailwindcss";
+   @source not "./tw-manifest.json";
+   @source not "./tailwind-typed.json";
+   ```
+
+   `cargo tw init`, `manifest` and `check` fail when Tailwind's sources cover a manifest or a
+   config (another project's too), and print the lines for your layout. Where the import has no
+   `source(…)`, Tailwind also scans the directory it is run in, which the tool can't know: it
+   assumes the config's or the stylesheet's directory.
+3. In the workspace root, `cargo tw init` finds the stylesheet that imports Tailwind, writes
+   `tailwind-typed.json` and generates the manifest. A full config (paths are relative to the
+   config's directory):
 
    ```json
    {
@@ -240,15 +258,15 @@ disagreements.
    - `allow_collisions`: legacy collisions you have checked and accept, either as a list of classes
      (both checks) or per check: `{"overflow-hidden": "emission"}` (`"usage"`, `"emission"`, `"all"`).
    - `bans`: a banned variant also matches inside compound variants (`hover` bans `group-hover`).
-3. Regenerate with `cargo tw manifest` after changing the config or the CSS (the macro tells you).
+4. Regenerate with `cargo tw manifest` after changing the config or the CSS (the macro tells you).
    Commit `tw-manifest.json` (one entry per line, so it diffs and merges), so a build needs neither
    Node nor `cargo-tw`; or keep it out of git and run `cargo tw manifest` before every build.
-   In CI, run `cargo tw check`: it fails if the manifest is stale, a literal is unsorted, the
-   inline file is outdated, or `cargo-tw` and the `tailwind-typed` in `Cargo.lock` are different
-   releases. `cargo tw manifest --report` lists legacy elements that Tailwind already
+   In CI, run `cargo tw check`: it fails if the manifest is stale (and says which entries
+   changed), a literal is unsorted, the inline file is outdated, or `cargo-tw` and the
+   `tailwind-typed` in `Cargo.lock` are different releases. `cargo tw manifest --report` lists legacy elements that Tailwind already
    styles. The legacy CSS must exist first, so if it's a build output, run the check after the build
    (a missing legacy file doesn't make the macro report the manifest stale).
-4. Depend on `tailwind-typed`: `cargo add tailwind-typed@0.1` (with `--features dioxus` for
+5. Depend on `tailwind-typed`: `cargo add tailwind-typed@0.1` (with `--features dioxus` for
    `class: tw!(…)` in rsx). The macro checks a crate against the manifest of its project: the
    nearest `tailwind-typed.json` (or `tw-manifest.json`) in the crate's directory or its parents
    decides which, unless `$TAILWIND_TYPED_MANIFEST` names a manifest (relative to the crate). Cargo
@@ -270,9 +288,14 @@ crates/apps/admin/    tailwind-typed.json  tw-manifest.json  tailwind.css
 
 The nearest `tailwind-typed.json` decides, so `crates/ui` can only use what `shared.css` defines,
 and a class that exists only in the shop's theme is an error there and in `admin`, but fine in
-`shop`. `cargo tw` treats a directory with its own `tailwind-typed.json` as a separate project: run
-it in the root for the shared crates and in each app directory for that app (`cargo tw check` in
-each).
+`shop`. Without a stylesheet that the apps share, the root's `input` can be the stylesheet of the
+app with the smallest theme. `cargo tw` treats a directory with its own `tailwind-typed.json` as a
+separate project: run it in the root for the shared crates and in each app directory for that app,
+or `cargo tw check --all` once for every project in the Cargo workspace.
+
+Apps whose Tailwind scans a directory above them (`@source "../.."`) read each other's manifests
+and configs: exclude them all with one pattern per file name, in the shared stylesheet or in each
+app's (`@source not "../../**/tw-manifest.json";`, and the same for `tailwind-typed.json`).
 
 A crate that is compiled into one app only, but lives outside the app's directory, belongs to that
 app's project. Say so with a `tailwind-typed.json` that holds nothing but a link, in the crate or in
@@ -289,6 +312,11 @@ or anywhere under `crates/pages`) covers these crates too: links are looked for 
 workspace. Cargo rebuilds a crate when its link changes, but can't see a new one: after adding a
 link, `cargo clean -p <crate>` or edit a source file.
 
+A link is only right for a crate that no other app compiles. `cargo tw check` warns when an app of
+another project depends on a crate that this project checks (through path dependencies, optional
+ones included): that app's CSS may lack a class the crate was allowed to use. Check such a crate
+against what the apps share instead, with a link to the root project (`{ "project": "../.." }`).
+
 ## `cargo tw`
 
 | Command | What it does |
@@ -300,7 +328,7 @@ link, `cargo clean -p <crate>` or edit a source file.
 | `cargo tw lint` | list rsx `class:` strings nothing checks (also in `if`/`match` branches), and `unchecked(…)` uses; fails on the former |
 | `cargo tw migrate [--check]` | wrap the `class:` strings that pass the check in `tw!` |
 | `cargo tw dead` | list legacy CSS classes no source file spells out |
-| `cargo tw check` | `manifest --check`, `fmt --check`, `inline --check` (if configured), `lint` (if enabled), and that `cargo-tw` matches the `tailwind-typed` in `Cargo.lock` |
+| `cargo tw check [--all]` | `manifest --check`, `fmt --check`, `inline --check` (if configured), `lint` (if enabled), and that `cargo-tw` matches the `tailwind-typed` in `Cargo.lock`; `--all` does it for every project in the Cargo workspace |
 | `cargo tw install` | install the generator for the configured Tailwind into the user cache (for CI images) |
 
 `cargo tw --help` and `--version` work anywhere. An unknown flag, a flag the command doesn't take
@@ -308,7 +336,8 @@ or a stray argument is an error (exit code 2) and nothing is written, so a typo 
 can't turn a check into a rewrite.
 
 The commands read `tailwind-typed.json` (the nearest one, or `--config`) and scan the `.rs` files under its
-directory and under the directories linked to it (see above), honoring `.gitignore`. The literals are found by lexing, so uses inside `rsx!` count, and
+directory and under the directories linked to it (see above), honoring `.gitignore`. Messages name
+files as seen from the directory the command is run in. The literals are found by lexing, so uses inside `rsx!` count, and
 string literals in `tw_fmt!` argument branches count as class literals.
 
 - **fmt** uses Tailwind's own order (`getClassOrder`), the order prettier-plugin-tailwindcss produces:
@@ -337,14 +366,18 @@ string literals in `tw_fmt!` argument branches count as class literals.
   (`else { props.class.as_str() }`) is left alone too. So are the `class:` attributes of an element
   that has several, which rsx only merges as plain strings: combine them in one `tw_fmt!`.
   Run `cargo tw fmt` afterwards to sort them. It doesn't edit `Cargo.toml`: it lists the crates
-  that now use `tw!` and don't depend on `tailwind-typed` yet.
+  that now use `tw!` and don't depend on `tailwind-typed` yet. A plain string is also what makes
+  Tailwind emit a class, so where the manifest has emission hazards, the strings that are the only
+  plain spelling of such a class are left alone too: wrapped, the next manifest would report the
+  `tw!` use as the first to emit it. Fix the legacy rule or allow the class, then migrate again.
 - **dead** is a candidate list, not a deletion list. Classes inside `tw!` literals don't count as
   uses (those are Tailwind's), except legacy classes allowed by `allow_legacy_classes`. Classes
   assembled at runtime (`format!`, derive macros that build class names from a prefix) are reported
   although they're used.
 
 Node is needed for `install`, and for `init`, `manifest`, `fmt` and `dead`: they ask Tailwind's design system or parse
-the legacy CSS with PostCSS. `inline`, `lint` and `migrate` are pure Rust.
+the legacy CSS with PostCSS. `inline` and `lint` are pure Rust, and so is `migrate` unless the
+manifest has emission hazards.
 
 ## Editor support
 
