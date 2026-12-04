@@ -122,7 +122,7 @@ fn the_digests_file_changes_only_with_what_the_manifest_takes() {
         // By the link, by the config and by its directory.
         write_legacy_digests(dir.join("app"), &ours).unwrap();
         write_legacy_digests(dir.join("tailwind-typed.json"), &ours).unwrap();
-        assert_eq!(write_legacy_digests(&dir, &[dir.join("app/../legacy.css")]).unwrap(), [path.clone()]);
+        assert_eq!(write_legacy_digests(&dir, &[dir.join("app/../legacy.css")]).unwrap(), std::slice::from_ref(&path));
         (std::fs::read_to_string(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap())
     };
 
