@@ -124,8 +124,10 @@ impl Workspace {
             .args(["-p", krate.rsplit('/').next().unwrap()])
             .current_dir(&self.root)
             .env("CARGO_TARGET_DIR", target)
-            // What this repository's own tests are given.
+            // What this repository's own tests are given, and what the shell
+            // that runs them may have set.
             .env_remove("TAILWIND_TYPED_MANIFEST")
+            .env_remove("TAILWIND_TYPED_SKIP_COLLISIONS")
             .envs(env.iter().copied())
             .output()
             .expect("cargo runs")
