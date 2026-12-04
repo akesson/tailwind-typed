@@ -193,6 +193,21 @@ rebuilds a crate: run `cargo tw check` before a commit and in CI, after the buil
 stylesheet. (A legacy stylesheet that Tailwind's input imports as well is an input like the others:
 its bytes change what Tailwind generates.)
 
+When the build that writes the legacy stylesheet needs a `tw!` crate compiled (the crate is a
+build dependency of the script's crate, say), a collision can keep itself alive: you delete the
+legacy rule a class collides with, the manifest still has the collision, so the crate doesn't
+compile, so the stylesheet without the rule is never written. `TAILWIND_TYPED_SKIP_COLLISIONS=1`
+is the way out. With it the macros don't report legacy collisions (everything else is checked):
+
+```sh
+TAILWIND_TYPED_SKIP_COLLISIONS=1 cargo check -p styles   # writes the stylesheet
+cargo tw manifest                                        # the collision is gone
+```
+
+It is for that one build, not a setting: `cargo tw check` doesn't look for collisions in `tw!`
+literals, so with the variable always set nothing reports them. Cargo rebuilds the `tw!` crates
+when it is set or unset, so the next build without it reports the collisions that are left.
+
 For `cargo tw`, a legacy stylesheet is hashed by what the manifest takes from it, not by its
 bytes, so most edits to it leave the manifest fresh:
 

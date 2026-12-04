@@ -14,6 +14,11 @@ use tailwind_typed_core::format::parse_format;
 use tailwind_typed_core::{check_classes_in, conflict_reason, Checked, ClassKey, Diagnostic, Manifest, MANIFEST_FILE};
 
 const MANIFEST_ENV: &str = "TAILWIND_TYPED_MANIFEST";
+/// Set (to anything but `0`): the manifest's legacy collisions are not errors.
+/// The way out when the legacy stylesheet is written by a build that needs a
+/// crate compiled which collides with a rule that the stylesheet on disk
+/// still has: build with it, then regenerate the manifest.
+const SKIP_COLLISIONS_ENV: &str = "TAILWIND_TYPED_SKIP_COLLISIONS";
 
 /// A checked class list: `tw!("flex gap-2")` → `tailwind_typed::Tw`. `{CONST}`
 /// placeholders name other `Tw` consts: `tw!("{BASE} p-4")`. See the
@@ -292,7 +297,7 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     let track = track_manifest(&manifest);
     let span = lit.span();
     let (let_vars, let_exprs): (Vec<_>, Vec<_>) = lets.into_iter().unzip();
-    let checks = conflict_checks(&parts, &literal, span);
+    let (check_items, checks) = conflict_checks(&parts, &literal, span);
     // The string: literal pieces and parts, in order. Braces stay as written
     // (`{{` too), so the classes are the ones Tailwind finds in the source.
     let (first, rest) = parsed.pieces.split_first().expect("one more piece than placeholders");
@@ -309,6 +314,7 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     // Release builds only join: the runtime check and its tables are debug-only.
     quote_spanned!(span=> {
         #track
+        #check_items
         #(let #let_vars = &(#let_exprs);)*
         #checks
         let __tw_pieces: &[&str] = &[#first #(, &*#strs.0, #rest)*];
@@ -502,9 +508,17 @@ enum Where {
 /// (`&[&[Key]]`: one per value); one check per pair reports the first conflict.
 /// Binds `__tw_s{src}` to each source's `(classes, keys)`, read once even
 /// when placeholders repeat it (`{0} … {0}`).
-fn conflict_checks(parts: &[Part], literal: &[ClassKey], span: Span) -> proc_macro2::TokenStream {
+///
+/// Returns the items and the statements apart: the items go before the
+/// expansion's first `let` (`clippy::items_after_statements` at every call
+/// otherwise), the statements after the `let`s they read.
+fn conflict_checks(
+    parts: &[Part],
+    literal: &[ClassKey],
+    span: Span,
+) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     if parts.is_empty() {
-        return quote!();
+        return (quote!(), quote!());
     }
     let p = quote!(::tailwind_typed::__private);
     let [in_item, in_block, in_fn] = check_buckets(parts, literal, span);
@@ -520,16 +534,21 @@ fn conflict_checks(parts: &[Part], literal: &[ClassKey], span: Span) -> proc_mac
     let strs = sources.iter().map(|s| source_part(s.src));
     // Also enforces `TwClasses` on every part, and reads each source's classes
     // (inside, where the bound holds, so a wrong type is one error, not two).
-    quote_spanned!(span=>
+    // One argument per source is more than `clippy::too_many_arguments` takes
+    // from the eighth on: a limit for functions that people call.
+    let items = quote_spanned!(span=>
         #item
-        #block
-        #[allow(non_snake_case)]
+        #[allow(non_snake_case, clippy::too_many_arguments)]
         fn __tw_check<'a, #(#tys: ?Sized + #p::TwClasses),*>(#(#args: &'a #tys),*) -> [(#p::Cow<'a, str>, #p::Cow<'a, [#p::Key]>); #m] {
             #(const { #in_fn };)*
             [#(#p::part(#args)),*]
         }
+    );
+    let statements = quote_spanned!(span=>
+        #block
         let [#(#strs),*] = __tw_check(#(#vars),*);
-    )
+    );
+    (items, statements)
 }
 
 /// The variable holding a source's `(classes, keys)` in a `tw_fmt!` expansion.
@@ -750,13 +769,14 @@ fn track_manifest(m: &Loaded) -> proc_macro2::TokenStream {
     paths.sort();
     paths.dedup();
     let paths = paths.iter().map(|p| p.to_string_lossy().into_owned());
-    // The variable that can name the manifest decides too: read in the crate
-    // (the macro's own `std::env::var` is nothing cargo knows of), so cargo
-    // rebuilds it when the variable is set, unset or changed.
+    // The variables that name the manifest and skip its collisions decide
+    // too: read in the crate (the macro's own `std::env::var` is nothing
+    // cargo knows of), so cargo rebuilds it when one is set, unset or changed.
     quote! {
         #[allow(dead_code)]
         fn __tailwind_typed_manifest() {
             let _ = ::core::option_env!(#MANIFEST_ENV);
+            let _ = ::core::option_env!(#SKIP_COLLISIONS_ENV);
             #(let _ = include_bytes!(#paths);)*
         }
     }
@@ -848,7 +868,11 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
         let cache = cache.get_or_insert_with(HashMap::new);
         if !cache.get(&path).is_some_and(|c| c.mtime == modified) {
             let json = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let manifest = Arc::new(Manifest::from_json(&json).map_err(|e| format!("{}: {e}", path.display()))?);
+            let mut manifest = Manifest::from_json(&json).map_err(|e| format!("{}: {e}", path.display()))?;
+            if std::env::var_os(SKIP_COLLISIONS_ENV).is_some_and(|v| !v.is_empty() && v != "0") {
+                manifest.collisions.clear();
+            }
+            let manifest = Arc::new(manifest);
             cache.insert(
                 path.clone(),
                 Cached {

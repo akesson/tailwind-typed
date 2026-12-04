@@ -116,6 +116,17 @@ fn no_conflict_passes() {
     assert_eq!(s, "w-4 p-2 w-4");
 }
 
+/// One argument per source in the function `tw_fmt!` generates: more than
+/// seven must not be a `clippy::too_many_arguments` at the call site (CI runs
+/// clippy on this file).
+#[test]
+fn many_sources_pass_clippy() {
+    let (a, b, c, d) = (tw!("flex"), tw!("items-center"), tw!("px-2"), tw!("rounded"));
+    let (e, f, g) = (tw!("gap-2"), tw!("w-full"), tw!("mt-2"));
+    let s = tw_fmt!("{a} {b} {c} {d} {e} {f} {g} {}", true.then_some("relative"));
+    assert_eq!(s, "flex items-center px-2 rounded gap-2 w-full mt-2 relative");
+}
+
 #[test]
 fn equal_classes_are_equal() {
     const FLEX: Tw = tw!("flex");
