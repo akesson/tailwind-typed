@@ -176,9 +176,23 @@ pub struct VariantInfo {
     pub attr: bool,
     #[serde(default)]
     pub named: bool,
+    /// For compound variants that take no name: a name after one is the name
+    /// of the variant that follows (`not-group-hover/item`).
+    #[serde(default)]
+    pub forwards_name: bool,
+    /// For compound variants: `[…]` after `name-` must be a selector, not an
+    /// at-rule (`group-[@media_print]` is nothing, `not-[@media_print]` is something).
+    #[serde(default)]
+    pub arbitrary_rule_only: bool,
     /// For compound variants: the variants allowed after `name-`.
     #[serde(default)]
     pub children: Vec<String>,
+    /// For compound variants: the children that are not allowed once `name-`
+    /// itself follows a compound variant, although that one takes each of
+    /// them alone. `hover` for `not`: `not-hover` and `group-hover` are
+    /// something, `group-not-hover` is nothing.
+    #[serde(default)]
+    pub nested_reject: Vec<String>,
 }
 
 impl Manifest {
