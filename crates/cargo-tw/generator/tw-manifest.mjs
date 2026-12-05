@@ -501,6 +501,14 @@ for (const root of ds.utilities.keys('functional').sort()) {
 // ---------------------------------------------------------------------------
 // 3. Variants.
 
+// What Tailwind takes of the variants below is asked of it once each: the
+// questions repeat (`group-hover` for what follows `group-`, and again for
+// what follows `not-` below it).
+const variantAnswers = new Map()
+const takes = (variant) => {
+  if (!variantAnswers.has(variant)) variantAnswers.set(variant, ok(`${variant}:flex`))
+  return variantAnswers.get(variant)
+}
 // One form of a variant that is not compound: `hover`, `data-open`, `supports-[x]`.
 const leafSample = (c) => {
   const sep = c.name === '@' ? '' : '-'
@@ -508,12 +516,19 @@ const leafSample = (c) => {
 }
 const leafVariants = ds.getVariants().filter((c) => ds.variants.kind(c.name) !== 'compound')
 const compoundVariants = ds.getVariants().filter((c) => ds.variants.kind(c.name) === 'compound')
-// Whether the variant `child` may follow `parent-`. A compound one may when
-// it does with any variant after it: `group-not-hover` is nothing (see
-// `nested_reject`), `group-not-active` is something.
+// What may follow `parent-child-` for a compound `child`: the first variant
+// that Tailwind takes there, if there is one. `group-not-hover` is nothing
+// (see `nested_reject`), `group-not-active` is something.
+const followers = new Map()
+const follower = (parent, child) => {
+  const key = `${parent.name}-${child.name}`
+  if (!followers.has(key)) followers.set(key, leafVariants.map(leafSample).find((x) => takes(`${key}-${x}`)) ?? null)
+  return followers.get(key)
+}
+// Whether the variant `child` may follow `parent-`.
 const follows = (parent, child) => ds.variants.kind(child.name) === 'compound'
-  ? leafVariants.some((x) => ok(`${parent.name}-${child.name}-${leafSample(x)}:flex`))
-  : ok(`${parent.name}-${leafSample(child)}:flex`)
+  ? follower(parent, child) !== null
+  : takes(`${parent.name}-${leafSample(child)}`)
 
 const variants = ds.getVariants().map((v) => {
   const sep = v.name === '@' ? '' : '-'
@@ -538,7 +553,7 @@ const variants = ds.getVariants().map((v) => {
     // `not-group-hover/item`: a name after a compound variant that takes none
     // is the name of the variant after it (not in Tailwind 4.1.5, in 4.1.18)
     forwards_name: kind === 'compound' && !ok(`${v.name}-hover/item:flex`)
-      ? compoundVariants.some((c) => leafVariants.some((x) => ok(`${v.name}-${c.name}-${leafSample(x)}/item:flex`))) : undefined,
+      ? compoundVariants.some((c) => follower(v, c) !== null && ok(`${v.name}-${c.name}-${follower(v, c)}/item:flex`)) : undefined,
     // `group-[@media_print]` is nothing where `not-[@media_print]` is something:
     // what is in the brackets must be a selector
     arbitrary_rule_only: kind === 'compound' ? ok(`${v.name}-[.x]:flex`) && !ok(`${v.name}-[@media_print]:flex`) : undefined,
@@ -547,11 +562,14 @@ const variants = ds.getVariants().map((v) => {
     // …and which of those may not once `name-` itself follows a compound
     // variant that takes each alone: `not-hover` and `group-hover` are
     // something, `group-not-hover` is nothing (`hover` is a rule inside a
-    // media query, and what `not-` makes of that can't be wrapped again)
+    // media query, and what `not-` makes of that can't be wrapped again).
+    // Asked with the first such compound variant: they agree (tests/exact.rs
+    // compares every pair), and asking each is most of the questions.
     nested_reject: kind === 'compound' ? leafVariants.filter((x) => {
       const s = leafSample(x)
-      return ok(`${v.name}-${s}:flex`) && compoundVariants.some((p) =>
-        ok(`${p.name}-${s}:flex`) && follows(p, v) && !ok(`${p.name}-${v.name}-${s}:flex`))
+      if (!takes(`${v.name}-${s}`)) return false
+      const parent = compoundVariants.find((p) => takes(`${p.name}-${s}`) && follows(p, v))
+      return parent !== undefined && !takes(`${parent.name}-${v.name}-${s}`)
     }).map((x) => x.name) : undefined,
   }
 })
