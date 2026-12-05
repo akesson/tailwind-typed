@@ -771,20 +771,27 @@ fn variant_ok(m: &Manifest, v: &str) -> bool {
     }
     // Functional/compound: `name-rest` (`@` takes no dash: `@md`).
     for info in m.variants.iter().filter(|x| x.kind != "static") {
-        let Some(rest) = v.strip_prefix(info.name.as_str()).and_then(|r| r.strip_prefix(variant_sep(&info.name)))
+        let Some(whole) = v.strip_prefix(info.name.as_str()).and_then(|r| r.strip_prefix(variant_sep(&info.name)))
         else {
             continue;
         };
-        if rest.is_empty() {
+        if whole.is_empty() {
             continue;
         }
-        let (rest, label) = match segments(rest, '/').as_slice() {
+        let (rest, label) = match segments(whole, '/').as_slice() {
             [r, l] => (*r, Some(*l)),
-            _ => (rest, None),
+            _ => (whole, None),
         };
-        if label.is_some_and(|l| l.is_empty()) || (label.is_some() && !info.named) {
+        if label.is_some_and(|l| l.is_empty()) {
             continue;
         }
+        // A name that the variant doesn't take: nothing, or the name of the
+        // variant after it (`not-group-hover/item`, in Tailwind 4.1.18 and later).
+        let rest = match label {
+            Some(_) if !info.named && !info.forwards_name => continue,
+            Some(_) if !info.named => whole,
+            _ => rest,
+        };
         let ok = if info.kind == "compound" {
             child_variant_ok(m, info, rest)
         } else if let Some(inner) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
@@ -827,17 +834,50 @@ fn variant_sep(name: &str) -> &'static str {
 
 fn child_variant_ok(m: &Manifest, parent: &VariantInfo, child: &str) -> bool {
     if let Some(rest) = child.strip_prefix('[') {
-        return parent.arbitrary && rest.strip_suffix(']').is_some_and(arbitrary_selector_ok);
+        return parent.arbitrary
+            && rest.strip_suffix(']').is_some_and(arbitrary_selector_ok)
+            && !(parent.arbitrary_rule_only && rest.starts_with('@'));
     }
-    // The child's own name, as registered (`hover`, `data`, `group`, `@min`)
-    let child_name = m
-        .variants
+    let Some(info) = variant_root(m, child) else { return false };
+    if !(parent.children.contains(&info.name) && variant_ok(m, child)) {
+        return false;
+    }
+    // A compound child (`group-not-active`): what follows it must be something
+    // the parent takes too (`group-active`, not `group-not-md`), and nothing
+    // the child can't be wrapped with (`group-not-hover`).
+    let Some(grandchild) = compound_child(info, child) else { return true };
+    // Without the name that the child ends with (`not-group-hover/item`).
+    let grandchild = segments(grandchild, '/').first().copied().unwrap_or(grandchild);
+    child_variant_ok(m, parent, grandchild) && !nested_reject(m, info, grandchild)
+}
+
+/// The variant `v` is a form of, by its name as registered (`hover`, `data`,
+/// `group`, `@min`): the longest that fits.
+fn variant_root<'a>(m: &'a Manifest, v: &str) -> Option<&'a VariantInfo> {
+    m.variants
         .iter()
-        .filter(|x| child == x.name || child.starts_with(&format!("{}{}", x.name, variant_sep(&x.name))))
-        .map(|x| x.name.as_str())
-        .max_by_key(|n| n.len());
-    match child_name {
-        Some(n) => parent.children.iter().any(|c| c == n) && variant_ok(m, child),
+        .filter(|x| v == x.name || v.starts_with(&format!("{}{}", x.name, variant_sep(&x.name))))
+        .max_by_key(|x| x.name.len())
+}
+
+/// What follows the name of the compound variant `info` in `v`: `active` in `not-active`.
+fn compound_child<'a>(info: &VariantInfo, v: &'a str) -> Option<&'a str> {
+    if info.kind != "compound" {
+        return None;
+    }
+    v.strip_prefix(info.name.as_str())?.strip_prefix('-')
+}
+
+/// Whether `child`, which may follow `compound-` alone, may not when that
+/// follows another compound variant: `hover` after `not-`, also behind the
+/// compound variants in between (`group-not-group-hover`).
+fn nested_reject(m: &Manifest, compound: &VariantInfo, child: &str) -> bool {
+    match variant_root(m, child) {
+        Some(info) => match compound_child(info, child) {
+            Some(grandchild) => nested_reject(m, compound, grandchild),
+            None => compound.nested_reject.contains(&info.name),
+        },
+        // `[…]`
         None => false,
     }
 }

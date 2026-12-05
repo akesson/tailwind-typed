@@ -8,7 +8,9 @@
 //! tests/fixture/corpus.txt (the class strings of a real Dioxus app with custom properties, colors and
 //! component class names anonymized or removed, plus
 //! every functional root × a spread of value shapes), for every variant form
-//! in tests/fixture/variants.txt and for every class in tests/fixture/edge.txt
+//! in tests/fixture/variants.txt (each variant with a spread of what can follow
+//! it, and each compound variant below each compound variant with every
+//! variant after it) and for every class in tests/fixture/edge.txt
 //! (written by hand: the shapes a generated corpus has none of). Regenerate with:
 //!   node crates/cargo-tw/generator/tw-manifest.mjs crates/tailwind-typed-core/tests/fixture/tailwind-typed.json \
 //!     --resolve < <(cat crates/tailwind-typed-core/tests/fixture/{corpus,variants,edge}.txt) > crates/tailwind-typed-core/tests/fixture/exact.json

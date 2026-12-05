@@ -501,6 +501,20 @@ for (const root of ds.utilities.keys('functional').sort()) {
 // ---------------------------------------------------------------------------
 // 3. Variants.
 
+// One form of a variant that is not compound: `hover`, `data-open`, `supports-[x]`.
+const leafSample = (c) => {
+  const sep = c.name === '@' ? '' : '-'
+  return ds.variants.kind(c.name) === 'static' ? c.name : c.values.length ? `${c.name}${sep}${c.values[0]}` : `${c.name}${sep}[x]`
+}
+const leafVariants = ds.getVariants().filter((c) => ds.variants.kind(c.name) !== 'compound')
+const compoundVariants = ds.getVariants().filter((c) => ds.variants.kind(c.name) === 'compound')
+// Whether the variant `child` may follow `parent-`. A compound one may when
+// it does with any variant after it: `group-not-hover` is nothing (see
+// `nested_reject`), `group-not-active` is something.
+const follows = (parent, child) => ds.variants.kind(child.name) === 'compound'
+  ? leafVariants.some((x) => ok(`${parent.name}-${child.name}-${leafSample(x)}:flex`))
+  : ok(`${parent.name}-${leafSample(child)}:flex`)
+
 const variants = ds.getVariants().map((v) => {
   const sep = v.name === '@' ? '' : '-'
   const kind = ds.variants.kind(v.name)
@@ -521,14 +535,24 @@ const variants = ds.getVariants().map((v) => {
     bare_number: ok(`${v.name}${sep}3:flex`),
     // `group-hover/item`, `@md/sidebar`
     named: ok(`${v.name}${sep}${kind === 'compound' ? 'hover' : v.values[0]}/item:flex`),
+    // `not-group-hover/item`: a name after a compound variant that takes none
+    // is the name of the variant after it (not in Tailwind 4.1.5, in 4.1.18)
+    forwards_name: kind === 'compound' && !ok(`${v.name}-hover/item:flex`)
+      ? compoundVariants.some((c) => leafVariants.some((x) => ok(`${v.name}-${c.name}-${leafSample(x)}/item:flex`))) : undefined,
+    // `group-[@media_print]` is nothing where `not-[@media_print]` is something:
+    // what is in the brackets must be a selector
+    arbitrary_rule_only: kind === 'compound' ? ok(`${v.name}-[.x]:flex`) && !ok(`${v.name}-[@media_print]:flex`) : undefined,
     // compound variants (`group-*`, `not-*`): which variants may follow
-    children: kind === 'compound' ? ds.getVariants().filter((c) => {
-      const k = ds.variants.kind(c.name)
-      const csep = c.name === '@' ? '' : '-'
-      const child = k === 'static' ? c.name : k === 'compound' ? `${c.name}-hover`
-        : c.values.length ? `${c.name}${csep}${c.values[0]}` : `${c.name}${csep}[x]`
-      return ok(`${v.name}-${child}:flex`)
-    }).map((c) => c.name) : undefined,
+    children: kind === 'compound' ? ds.getVariants().filter((c) => follows(v, c)).map((c) => c.name) : undefined,
+    // …and which of those may not once `name-` itself follows a compound
+    // variant that takes each alone: `not-hover` and `group-hover` are
+    // something, `group-not-hover` is nothing (`hover` is a rule inside a
+    // media query, and what `not-` makes of that can't be wrapped again)
+    nested_reject: kind === 'compound' ? leafVariants.filter((x) => {
+      const s = leafSample(x)
+      return ok(`${v.name}-${s}:flex`) && compoundVariants.some((p) =>
+        ok(`${p.name}-${s}:flex`) && follows(p, v) && !ok(`${p.name}-${v.name}-${s}:flex`))
+    }).map((x) => x.name) : undefined,
   }
 })
 
