@@ -59309,5 +59309,8 @@
  "group-has-not-active:p-2": [
   "&:is(:where(.group):has(*:not(*:active)) *){padding}"
  ],
- "group-not-hover:flex!": null
+ "group-not-hover:flex!": null,
+ "not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-active:flex": [
+  "&:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:not(*:active)))))))))))))))))))))))))))))){display}"
+ ]
 }

@@ -3,13 +3,19 @@
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const MANIFEST_VERSION: u32 = 5;
-/// The oldest format version read. Version 4 is version 5 with one `modifier`
+pub const MANIFEST_VERSION: u32 = 6;
+/// The oldest format version read. Version 5 is version 6 where no compound
+/// variant has `not` among its `children`, and without `nested_reject`,
+/// `arbitrary_rule_only` and `forwards_name`: a reader of version 5 takes
+/// `children` for all there is to ask, and would take `group-not-hover:`.
+/// Version 4 is version 5 with one `modifier`
 /// for a root (whatever of it takes one) where 5 has `modifiers`, and without
 /// what a newer generator asks Tailwind as well: its checks are those of the
 /// release that generated it. Version 3 is version 4 without `legacy` and
 /// `shared_classes` (a legacy stylesheet is in `inputs`, by its bytes).
 const OLDEST_MANIFEST_VERSION: u32 = 3;
+/// The first format version that says what a compound variant takes below another.
+pub(crate) const NESTED_VARIANTS_VERSION: u32 = 6;
 
 /// The manifest's default file name.
 pub const MANIFEST_FILE: &str = "tw-manifest.json";
@@ -19,7 +25,7 @@ pub type PropSet = u32;
 
 #[derive(Debug, Deserialize)]
 pub struct Manifest {
-    version: u32,
+    pub(crate) version: u32,
     pub tailwind: String,
     pub bans: Bans,
     /// Tailwind's data-type names, in the order the generator probed them.

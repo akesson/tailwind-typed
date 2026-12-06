@@ -566,3 +566,4 @@ group-has-not-active:p-2
 group-not-hover:flex!
 not-not-md:flex
 group-[@media_print]:flex
+not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-active:flex

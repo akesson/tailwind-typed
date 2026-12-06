@@ -33,7 +33,7 @@ import { pathToFileURL } from 'node:url'
 import { canonical, contentHash, legacyFacts } from './legacy-facts.mjs'
 
 const require = createRequire(import.meta.url)
-const MANIFEST_VERSION = 5
+const MANIFEST_VERSION = 6
 
 const args = process.argv.slice(2)
 const flags = new Set(args.filter((a) => a.startsWith('--')))
