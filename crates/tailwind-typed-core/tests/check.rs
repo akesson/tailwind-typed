@@ -586,3 +586,66 @@ fn a_fraction_of_decimals_where_the_root_takes_one() {
         assert_eq!(check(&m, class).len(), 1, "{class}");
     }
 }
+
+/// The fixture's manifest with `change` made to its JSON.
+fn manifest_with(change: impl FnOnce(&mut serde_json::Value)) -> Manifest {
+    let json = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/tw-manifest.json")).unwrap();
+    let mut m: serde_json::Value = serde_json::from_str(&json).unwrap();
+    change(&mut m);
+    Manifest::from_json(&m.to_string()).unwrap()
+}
+
+/// Tailwind 4.1.18 and later pass a name after `not-` on to the variant that
+/// follows (`forwards_name`); the fixture's 4.1.5 does not.
+#[test]
+fn a_name_is_passed_on_to_the_variant_that_follows() {
+    rejects("not-group-active/item:flex", "not-group-active/item", "unknown variant");
+    let m = manifest_with(|m| {
+        let not = m["variants"].as_array_mut().unwrap().iter_mut().find(|v| v["name"] == "not").unwrap();
+        not["forwards_name"] = true.into();
+    });
+    for class in ["not-group-active/item:flex", "not-group-not-active/item:flex", "not-group-active:flex"] {
+        assert!(check(&m, class).is_empty(), "{class}");
+    }
+    // Nothing after `not-` that takes the name, or no name.
+    for class in ["not-active/item:flex", "not-[.x]/item:flex", "not-data-open/item:flex", "not-group-active/:flex"] {
+        assert_eq!(check(&m, class).len(), 1, "{class}");
+    }
+}
+
+/// What a compound variant doesn't take is no typo, and the message says so.
+#[test]
+fn a_variant_that_a_compound_variant_does_not_take() {
+    let message = |m: &Manifest, class: &str| check(m, class).remove(0).message;
+    let m = manifest();
+    assert_eq!(
+        message(m, "group-md:flex"),
+        "unknown variant `group-md:`; `md:` is a variant, but Tailwind generates nothing for it after `group-`"
+    );
+    assert_eq!(
+        message(m, "group-not-hover:flex"),
+        "unknown variant `group-not-hover:`; `not-hover:` is a variant, but Tailwind generates nothing for it after `group-`"
+    );
+    // With a name, the name may be what is wrong; and what follows is no variant.
+    assert_eq!(message(m, "group-md/item:flex"), "unknown variant `group-md/item:`");
+    assert_eq!(message(m, "group-activ:flex"), "unknown variant `group-activ:`");
+    // A manifest of the format before: whatever it rejects below a compound
+    // variant, a new one may have.
+    let old = manifest_with(|m| m["version"] = 5.into());
+    assert_eq!(
+        message(&old, "group-not-hover:flex"),
+        "unknown variant `group-not-hover:`; tw-manifest.json has format version 5, which may lack a compound \
+         variant below another: regenerate it with `cargo tw manifest`"
+    );
+    assert!(message(&old, "group-md:flex").ends_with("after `group-`"));
+}
+
+/// The time to check compound variants below one another is no power of
+/// their number (it was, and 40 of them would not end).
+#[test]
+fn many_compound_variants_below_one_another() {
+    accepts(&format!("{}active:flex", "not-".repeat(40)));
+    accepts(&format!("{}active:flex", "group-has-not-".repeat(12)));
+    let nothing = format!("{}md", "group-not-".repeat(20));
+    rejects(&format!("{nothing}:flex"), &nothing, "unknown variant");
+}

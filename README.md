@@ -154,7 +154,8 @@ Nothing is a hand-written table. `crates/cargo-tw/generator/tw-manifest.mjs` loa
   leaves out valid classes like `p-13`, `w-7/9`, `opacity-37`, `bg-red-500/37` and every arbitrary
   value, so the generator probes one sample per shape. Arbitrary values are matched by the set of CSS
   data types they satisfy, using a port of Tailwind's `inferDataType` predicates (`datatype.rs`);
-- variants, which children compound variants (`group-*`, `not-*`) accept, and how strictly a
+- variants, which children compound variants (`group-*`, `not-*`) accept, also below one another
+  (`group-not-active` is something, `group-not-hover` is nothing), and how strictly a
   version validates values (4.3 requires `data-[…]`/`aria-[…]` to form an attribute selector);
 - custom properties from `@theme` and the legacy CSS, with their values;
 - legacy classes Tailwind also generates, checked two ways:

@@ -560,3 +560,10 @@ text-sm/2xs
 text-sm/3xs
 text-[10px]/2xs
 leading-2xs
+group-enabled:group-focus:group-not-active:shadow-sm
+group-not-active/item:peer-not-checked:flex
+group-has-not-active:p-2
+group-not-hover:flex!
+not-not-md:flex
+group-[@media_print]:flex
+not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-not-active:flex
