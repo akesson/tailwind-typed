@@ -39,6 +39,26 @@
 //!   (`bg-(--space-200)` → `background-color: 0.5rem`),
 //! - hard-codes a hex color that a token already holds (`bg-[#caedd5]`).
 //!
+//! `tw_px!` and `tw_rem!` are a custom property's length as a number, for
+//! the maths that Rust does with a token. The value is the manifest's;
+//! `var(--other)` is followed, and 1rem is 16px. The number is a float
+//! literal without a suffix: an `f32` or an `f64` as its place asks.
+//!
+//! ```
+//! use tailwind_typed::{tw_px, tw_rem};
+//!
+//! // --space-200: 0.5rem
+//! const GAP_PX: f64 = tw_px!("--space-200");
+//! const GAP_REM: f32 = tw_rem!("--space-200");
+//! const INNER_REM: f32 = 18.75 - 2.0 * tw_rem!("--space-200");
+//! assert_eq!((GAP_PX, GAP_REM, INNER_REM), (8.0, 0.5, 17.75));
+//! assert_eq!(tw_px!("--space-200") as usize, 8);
+//! ```
+//!
+//! They fail to compile when the property is undefined, is not a length in px
+//! or rem (a color, `calc(…)`, `50%`), is defined on some elements only, or
+//! is set outside CSS (`extra_vars`).
+//!
 //! Everything it knows comes from `tw-manifest.json`, generated from the
 //! pinned Tailwind's design system by `cargo tw manifest`. The macro uses the
 //! manifest of the compiling crate's project: the nearest `tailwind-typed.json`
@@ -52,7 +72,7 @@ use std::fmt;
 
 use __private::Key;
 
-pub use tailwind_typed_macros::{tw, tw_fmt, TwVariant};
+pub use tailwind_typed_macros::{tw, tw_fmt, tw_px, tw_rem, TwVariant};
 
 /// A class list checked by `tw!` or `#[derive(TwVariant)]`. Only the macros
 /// create one, so holding a `Tw` means the classes passed the check.

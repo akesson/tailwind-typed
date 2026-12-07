@@ -142,6 +142,42 @@ All three fail to compile when a class:
 | variable value doesn't fit the property Tailwind picks | `bg-(--space-200)` | sets `background-color` but `--space-200` is `0.5rem` … |
 | hex literal that a token already holds | `bg-[#caedd5]` | `#caedd5` is the value of `--success-200`; write `bg-(--success-200)` |
 
+## Token values in Rust
+
+`tw_px!` and `tw_rem!` are a custom property's length as a number, for the maths that Rust does with
+a token: a position measured in the DOM, a size written into a style.
+
+```rust
+use tailwind_typed::{tw_px, tw_rem};
+
+// --space-200: 0.5rem;  --space-400: 1rem;  --spacing-4: var(--space-400);
+const TOOLTIP_GAP_PX: f64 = tw_px!("--space-200");            // 8.0
+const CELL_PADDING_REM: f32 = tw_rem!("--spacing-4");         // 1.0: var() is followed
+const COLUMN_GAP: usize = tw_px!("--space-400") as usize;     // 16
+const INNER_REM: f32 = 18.75 - 2.0 * tw_rem!("--space-400");  // 16.75
+```
+
+- The value is the manifest's, read at compile time: a custom property of `@theme` or of the legacy
+  CSS. When the token changes, `cargo tw manifest` changes the manifest and cargo rebuilds the crate.
+- The property's value is a length in px or rem, or `0`, or a `var(--other)` that leads to one.
+  `tw_px!` of a rem value and `tw_rem!` of a px value convert with 1rem = 16px, the browsers'
+  default: a page that sets another font size on its root element has other px.
+- The number is a float literal without a suffix, so it is an `f32` or an `f64` as its place asks,
+  and an `f64` where nothing does. (`tw_px!("--x").round()` with no type in sight is rustc's
+  "ambiguous numeric type": give it one.)
+- A name with a character that CSS escapes is written as the theme has it (`"--spacing-0.5"`) or as
+  CSS does (`"--spacing-0\\.5"`).
+
+They fail to compile when the property:
+
+| Problem | Example | Error |
+|---|---|---|
+| is not defined | `--spcae-400` | undefined CSS variable; did you mean `--space-400`? |
+| is no length in px or rem | `--text-default`, `calc(…)`, `50%`, `2em` | `--text-default` (`var(--grey-1200)`) is `#1d1e1b`, not a length in px or rem |
+| is defined on some elements only | `.card { --size: 1rem }` | `--size` is defined on some elements only, so it has no one value |
+| is set outside CSS (`extra_vars`) | `--progress-split` | … so its value is not known at build time |
+| differs between the projects of a crate | | `--space-100` is not the same in every project of this crate: … |
+
 ## Where the knowledge comes from
 
 Nothing is a hand-written table. `crates/cargo-tw/generator/tw-manifest.mjs` loads the Tailwind design system

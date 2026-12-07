@@ -242,15 +242,7 @@ fn check_values(m: &Manifest, c: &Candidate, local_vars: &[&str], d: &mut impl F
     let mut ok = true;
     for (name, (vs, ve)) in var_refs(c.utility) {
         if !var_defined(m, name, local_vars) {
-            // A near name is most likely a typo; otherwise the variable
-            // may be one that CSS never sets.
-            let hint = match suggest(name, m.vars.keys().map(String::as_str)) {
-                Some(s) => format!("; did you mean `{s}`?"),
-                None => "; if it is set outside CSS (a style attribute), list it in \"extra_vars\" \
-                         in tailwind-typed.json"
-                    .to_string(),
-            };
-            d(us + vs, us + ve, format!("undefined CSS variable `{name}`{hint}"));
+            d(us + vs, us + ve, undefined_var(m, name));
             ok = false;
         }
     }
@@ -259,6 +251,18 @@ fn check_values(m: &Manifest, c: &Candidate, local_vars: &[&str], d: &mut impl F
         ok = false;
     }
     ok
+}
+
+/// The message for a variable that nothing defines. A near name is most
+/// likely a typo; otherwise the variable may be one that CSS never sets.
+pub(crate) fn undefined_var(m: &Manifest, name: &str) -> String {
+    let hint = match suggest(name, m.vars.keys().map(String::as_str)) {
+        Some(s) => format!("; did you mean `{s}`?"),
+        None => "; if it is set outside CSS (a style attribute), list it in \"extra_vars\" \
+                 in tailwind-typed.json"
+            .to_string(),
+    };
+    format!("undefined CSS variable `{name}`{hint}")
 }
 
 /// FNV-1a, 64 bit: stable across compiler runs and platforms (unlike `DefaultHasher`).
@@ -1035,7 +1039,7 @@ fn var_refs(utility: &str) -> Vec<(&str, (usize, usize))> {
     out
 }
 
-fn var_defined(m: &Manifest, name: &str, local: &[&str]) -> bool {
+pub(crate) fn var_defined(m: &Manifest, name: &str, local: &[&str]) -> bool {
     m.vars.contains_key(name)
         || name.starts_with("--tw-")
         || local.contains(&name)
@@ -1044,7 +1048,7 @@ fn var_defined(m: &Manifest, name: &str, local: &[&str]) -> bool {
 
 /// The variable's value with `var(--other)` chains followed, if it's known
 /// and doesn't depend on another unknown variable.
-fn var_value<'a>(m: &'a Manifest, name: &str) -> Option<&'a str> {
+pub(crate) fn var_value<'a>(m: &'a Manifest, name: &str) -> Option<&'a str> {
     let mut value = m.vars.get(name)?.as_deref()?;
     for _ in 0..10 {
         let Some(inner) = value.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) else { break };
