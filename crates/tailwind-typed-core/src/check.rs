@@ -242,15 +242,7 @@ fn check_values(m: &Manifest, c: &Candidate, local_vars: &[&str], d: &mut impl F
     let mut ok = true;
     for (name, (vs, ve)) in var_refs(c.utility) {
         if !var_defined(m, name, local_vars) {
-            // A near name is most likely a typo; otherwise the variable
-            // may be one that CSS never sets.
-            let hint = match suggest(name, m.vars.keys().map(String::as_str)) {
-                Some(s) => format!("; did you mean `{s}`?"),
-                None => "; if it is set outside CSS (a style attribute), list it in \"extra_vars\" \
-                         in tailwind-typed.json"
-                    .to_string(),
-            };
-            d(us + vs, us + ve, format!("undefined CSS variable `{name}`{hint}"));
+            d(us + vs, us + ve, undefined_var(m, name));
             ok = false;
         }
     }
@@ -259,6 +251,18 @@ fn check_values(m: &Manifest, c: &Candidate, local_vars: &[&str], d: &mut impl F
         ok = false;
     }
     ok
+}
+
+/// The message for a variable that nothing defines. A near name is most
+/// likely a typo; otherwise the variable may be one that CSS never sets.
+pub(crate) fn undefined_var(m: &Manifest, name: &str) -> String {
+    let hint = match suggest(name, m.vars.keys().map(String::as_str)) {
+        Some(s) => format!("; did you mean `{s}`?"),
+        None => "; if it is set outside CSS (a style attribute), list it in \"extra_vars\" \
+                 in tailwind-typed.json"
+            .to_string(),
+    };
+    format!("undefined CSS variable `{name}`{hint}")
 }
 
 /// FNV-1a, 64 bit: stable across compiler runs and platforms (unlike `DefaultHasher`).
@@ -996,7 +1000,7 @@ fn banned_utility<'a>(m: &'a Manifest, utility: &str) -> Option<(&'a str, &'a st
 }
 
 /// A config pattern: exact, or a prefix when it ends in `*`.
-fn pattern_matches(pat: &str, s: &str) -> bool {
+pub(crate) fn pattern_matches(pat: &str, s: &str) -> bool {
     match pat.strip_suffix('*') {
         Some(prefix) => s.starts_with(prefix),
         None => s == pat,

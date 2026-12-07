@@ -20187,6 +20187,7 @@
   "--font-weight-normal": "400",
   "--font-weight-semibold": "600",
   "--font-weight-thin": "100",
+  "--gutter": "1rem",
   "--inset-shadow-2xs": "inset 0 1px rgb(0 0 0 / 0.05)",
   "--inset-shadow-sm": "inset 0 2px 4px rgb(0 0 0 / 0.05)",
   "--inset-shadow-xs": "inset 0 1px 1px rgb(0 0 0 / 0.05)",
@@ -20266,6 +20267,9 @@
   "--tracking-widest": "0.1em",
   "--whitespace": null
 },
+"vars_overridden": [
+  "--gutter"
+],
 "extra_vars": [
   "--inline-*"
 ],
@@ -20303,6 +20307,6 @@
   "tailwind.css": "b532952c"
 },
 "legacy": {
-  "legacy.css": "bf739dcd"
+  "legacy.css": "1f2c34ff"
 }
 }

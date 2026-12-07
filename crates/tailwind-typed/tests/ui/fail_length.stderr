@@ -1,0 +1,67 @@
+error: undefined CSS variable `--spcae-100`; did you mean `--space-100`?
+         |  --spcae-100
+         |  ^^^^^^^^^^^
+ --> tests/ui/fail_length.rs:3:23
+  |
+3 | const A: f64 = tw_px!("--spcae-100");
+  |                       ^^^^^^^^^^^^^
+
+error: `--text-brand` (`var(--success-200)`) is `#caedd5`, not a length in px or rem
+         |  --text-brand
+         |  ^^^^^^^^^^^^
+ --> tests/ui/fail_length.rs:4:23
+  |
+4 | const B: f64 = tw_px!("--text-brand");
+  |                       ^^^^^^^^^^^^^^
+
+error: `--size` is defined on some elements only, so it has no one value
+         |  --size
+         |  ^^^^^^
+ --> tests/ui/fail_length.rs:5:24
+  |
+5 | const C: f32 = tw_rem!("--size");
+  |                        ^^^^^^^^
+
+error: `--inline-width` is set outside CSS ("extra_vars"), so its value is not known at build time
+         |  --inline-width
+         |  ^^^^^^^^^^^^^^
+ --> tests/ui/fail_length.rs:6:23
+  |
+6 | const D: f64 = tw_px!("--inline-width");
+  |                       ^^^^^^^^^^^^^^^^
+
+error: `--text-sm--line-height` is `calc(1.25 / 0.875)`, not a length in px or rem
+         |  --text-sm--line-height
+         |  ^^^^^^^^^^^^^^^^^^^^^^
+ --> tests/ui/fail_length.rs:7:24
+  |
+7 | const E: f32 = tw_rem!("--text-sm--line-height");
+  |                        ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `space-100` is not a custom property: its name starts with `--`
+         |  space-100
+         |  ^^^^^^^^^
+ --> tests/ui/fail_length.rs:8:23
+  |
+8 | const F: f64 = tw_px!("space-100");
+  |                       ^^^^^^^^^^^
+
+error: tw_px! takes the name of a custom property: tw_px!("--space-400")
+ --> tests/ui/fail_length.rs:9:23
+  |
+9 | const G: f64 = tw_px!(--space-100);
+  |                       ^
+
+error: tw_rem! takes the name of a custom property: tw_rem!("--space-400")
+  --> tests/ui/fail_length.rs:10:39
+   |
+10 | const H: f32 = tw_rem!("--space-100", "--space-200");
+   |                                       ^^^^^^^^^^^^^
+
+error: `--gutter` is `1rem`, but has another value somewhere (under a selector, in a media query or in a later rule), so it has no one value
+         |  --gutter
+         |  ^^^^^^^^
+  --> tests/ui/fail_length.rs:11:23
+   |
+11 | const I: f64 = tw_px!("--gutter");
+   |                       ^^^^^^^^^^

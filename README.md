@@ -142,6 +142,51 @@ All three fail to compile when a class:
 | variable value doesn't fit the property Tailwind picks | `bg-(--space-200)` | sets `background-color` but `--space-200` is `0.5rem` … |
 | hex literal that a token already holds | `bg-[#caedd5]` | `#caedd5` is the value of `--success-200`; write `bg-(--success-200)` |
 
+## Token values in Rust
+
+`tw_px!` and `tw_rem!` are a custom property's length as a number, for the maths that Rust does with
+a token: a position measured in the DOM, a size written into a style.
+
+```rust
+use tailwind_typed::{tw_px, tw_rem};
+
+// --space-200: 0.5rem;  --space-400: 1rem;  --spacing-4: var(--space-400);
+const TOOLTIP_GAP_PX: f64 = tw_px!("--space-200");            // 8.0
+const CELL_PADDING_REM: f32 = tw_rem!("--spacing-4");         // 1.0: var() is followed
+const COLUMN_GAP: usize = tw_px!("--space-400") as usize;     // 16
+const INNER_REM: f32 = 18.75 - 2.0 * tw_rem!("--space-400");  // 16.75
+```
+
+- The value is the manifest's, read at compile time: a custom property of `@theme` or of the legacy
+  CSS. When a token of the Tailwind stylesheet changes, the build fails until `cargo tw manifest`
+  has run, as for `tw!`. A token of a **legacy stylesheet** is not followed by the build (see
+  "Where the knowledge comes from"): after a change to one, the number is the old one until
+  `cargo tw manifest` runs, and only `cargo tw check` says so. Run it in CI.
+- The property's value is a length in px or rem, or `0`, or a `var(--other)` that leads to one. A
+  fallback (`var(--other, 1rem)`) is not used: the variable may be set where the manifest doesn't
+  see it. `tw_px!` of a rem value and `tw_rem!` of a px value convert with 1rem = 16px, the
+  browsers' default: a page that sets another font size on its root element has other px.
+- The value is the one that every element has. A property that has another value somewhere (under
+  `.dark`, in a media query, in a later rule) has no number: the manifest lists these, so one of
+  an earlier `cargo-tw` must be regenerated.
+- The number is a float literal without a suffix, so it is an `f32` or an `f64` as its place asks,
+  and an `f64` where nothing does. (`tw_px!("--x").round()` with no type in sight is rustc's
+  "ambiguous numeric type": give it one.)
+- A name with a character that CSS escapes is written as the theme has it (`"--spacing-0.5"`) or as
+  CSS does (`"--spacing-0\\.5"`).
+
+They fail to compile when the property:
+
+| Problem | Example | Error |
+|---|---|---|
+| is not defined | `--spcae-400` | undefined CSS variable; did you mean `--space-400`? |
+| is no length in px or rem | `--text-default`, `calc(…)`, `50%`, `2em`, `16` | `--text-default` (`var(--grey-1200)`) is `#1d1e1b`, not a length in px or rem |
+| has another value somewhere | `:root { --gutter: 1rem }` and `@media (…) { :root { --gutter: 2rem } }` | `--gutter` is `1rem`, but has another value somewhere …, so it has no one value |
+| is defined on some elements only | `.card { --size: 1rem }` | `--size` is defined on some elements only, so it has no one value |
+| is set outside CSS (`extra_vars`), also when the CSS starts it with a value | `--progress-split` | … so its value is not known at build time |
+| leads to one of these through `var()` | `--pad: var(--user-pad, 1rem)` | `--pad` is `var(--user-pad, 1rem)` (its fallback is not used …): undefined CSS variable `--user-pad` … |
+| differs between the projects of a crate | | `--space-100` is not the same in every project of this crate: … |
+
 ## Where the knowledge comes from
 
 Nothing is a hand-written table. `crates/cargo-tw/generator/tw-manifest.mjs` loads the Tailwind design system
@@ -157,7 +202,8 @@ Nothing is a hand-written table. `crates/cargo-tw/generator/tw-manifest.mjs` loa
 - variants, which children compound variants (`group-*`, `not-*`) accept, also below one another
   (`group-not-active` is something, `group-not-hover` is nothing), and how strictly a
   version validates values (4.3 requires `data-[…]`/`aria-[…]` to form an attribute selector);
-- custom properties from `@theme` and the legacy CSS, with their values;
+- custom properties from `@theme` and the legacy CSS, with their values, and which of them have
+  another value somewhere (under a selector, in a media query, in a later rule);
 - legacy classes Tailwind also generates, checked two ways:
   - **usage:** legacy `.X { }` adds or changes declarations on your Tailwind element. Values are
     compared after resolving `var()` and `calc()`, so `calc(2 * var(--space-100))` equals

@@ -1,4 +1,5 @@
-//! `tw!`, `tw_fmt!` and `#[derive(TwVariant)]`: see the `tailwind-typed` crate.
+//! `tw!`, `tw_fmt!`, `#[derive(TwVariant)]`, `tw_px!` and `tw_rem!`: see the
+//! `tailwind-typed` crate.
 
 use proc_macro::TokenStream;
 
@@ -163,6 +164,56 @@ fn key_slice(keys: &[ClassKey]) -> proc_macro2::TokenStream {
 /// (same rule as `__private::conflicts`).
 fn conflicts(a: &ClassKey, b: &ClassKey) -> bool {
     a.key == b.key && a.class != b.class
+}
+
+/// A custom property's length in px, as a number: with `--space-400: 1rem`,
+/// `tw_px!("--space-400")` is `16.0`. See the `tailwind-typed` crate.
+#[proc_macro]
+pub fn tw_px(input: TokenStream) -> TokenStream {
+    length("tw_px!", 1.0, input)
+}
+
+/// A custom property's length in rem, as a number: with `--space-400: 1rem`,
+/// `tw_rem!("--space-400")` is `1.0`. See the `tailwind-typed` crate.
+#[proc_macro]
+pub fn tw_rem(input: TokenStream) -> TokenStream {
+    length("tw_rem!", tailwind_typed_core::length::REM_PX, input)
+}
+
+/// `tw_px!` and `tw_rem!`: the length in units of `unit_px` px, as a float
+/// literal without a suffix, so that it is an `f32` where one is asked for.
+fn length(name: &str, unit_px: f64, input: TokenStream) -> TokenStream {
+    let lit = match syn::parse::Parser::parse(tw_literal, input) {
+        Ok(l) => l,
+        Err(e) => {
+            return syn::Error::new(
+                e.span(),
+                format!("{name} takes the name of a custom property: {name}(\"--space-400\")"),
+            )
+            .to_compile_error()
+            .into()
+        }
+    };
+    // The value where there is an error: a number, so that the error is the only one.
+    let manifest = match load_manifest(&lit) {
+        Ok(m) => m,
+        Err(e) => return quote!({ #e 0.0 }).into(),
+    };
+    let track = track_manifest(&manifest);
+    let value = lit.value();
+    match tailwind_typed_core::length::var_px_in(&manifest.projects(), value.trim()) {
+        Ok(px) => {
+            let length = px / unit_px;
+            // A literal has no sign.
+            let minus = (length < 0.0).then(|| quote!(-));
+            let abs = proc_macro2::Literal::f64_unsuffixed(length.abs());
+            quote!({ #track #minus #abs }).into()
+        }
+        Err(message) => {
+            let error = report(&lit, &value, &Diagnostic { start: 0, end: value.len(), message });
+            quote!({ #error 0.0 }).into()
+        }
+    }
 }
 
 /// One `tw_fmt!` argument: `expr` or `name = expr`.
@@ -827,10 +878,14 @@ struct LoadedProject {
 }
 
 impl Loaded {
+    /// Each project's name for messages, and its manifest.
+    fn projects(&self) -> Vec<(&str, &Manifest)> {
+        self.projects.iter().map(|p| (p.name.as_str(), &*p.manifest)).collect()
+    }
+
     /// Checks a class list against every project: it must pass in each.
     fn check(&self, classes: &str) -> Checked {
-        let projects: Vec<(&str, &Manifest)> = self.projects.iter().map(|p| (p.name.as_str(), &*p.manifest)).collect();
-        check_classes_in(&projects, classes)
+        check_classes_in(&self.projects(), classes)
     }
 }
 

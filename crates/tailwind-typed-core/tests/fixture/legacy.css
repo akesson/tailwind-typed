@@ -20,3 +20,6 @@
 .card:not(.bg-transparent) { border: 2px solid; }
 .whitespace-nowrap { --whitespace: nowrap; }
 .whitespace-pre { --whitespace: pre; }
+/* A custom property with another value somewhere: tw_px! has no one number for it. */
+:root { --gutter: 1rem; }
+@media (min-width: 768px) { :root { --gutter: 2rem; } }

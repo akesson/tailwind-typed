@@ -679,6 +679,60 @@ fn manifest_dead_and_install() {
     dir.tw(&["install"]).fails().stderr("error: tailwind_version `4.1.5 || evil` is not a version number");
 }
 
+/// `tw_px!` gives a number for a custom property's value: the manifest names
+/// the properties that have another value somewhere, which a browser takes on
+/// some elements, in some media, or everywhere.
+#[test]
+fn the_manifest_names_the_properties_with_another_value_somewhere() {
+    let theme = "@theme {\n  --spacing-plain: 1rem;\n  --spacing-media: 1rem;\n  --spacing-dark: 1rem;\n  \
+                 --spacing-layer: 1rem;\n  --spacing-legacy: 1rem;\n  --spacing-same: 1rem;\n}\n\
+                 @media (min-width: 768px) { :root { --spacing-media: 2rem; } }\n\
+                 .dark { --spacing-dark: 2rem; }\n\
+                 @layer base { :root { --spacing-layer: 3rem; } }\n";
+    let legacy = ":root { --plain: 1rem; --media: 1rem; --selector: 1rem; --twice: 1rem; --supports: 1rem; \
+                  --same: 1rem; --spacing-legacy: 5rem; --spacing-same: 1rem; }\n\
+                  @media (min-width: 768px) { :root { --media: 2rem; --only-media: 2rem; } }\n\
+                  .dark { --selector: 2rem; --same:  1rem; }\n\
+                  .before { --late: 2rem; }\n\
+                  :root { --twice: 2rem; --late: 1rem; }\n\
+                  @supports (display: grid) { :root { --supports: 2rem; } }\n\
+                  @keyframes spin { from { --plain: 9rem; } }\n";
+    let dir = Tree::new(
+        "overridden",
+        &[
+            ("tailwind.css", &format!("{STYLESHEET}{theme}")),
+            ("tailwind-typed.json", &config(", \"legacy\": [\"legacy.css\"]")),
+            ("legacy.css", legacy),
+            ("src/main.rs", "fn main() {}\n"),
+        ],
+    );
+    dir.tw(&["manifest"]).ok();
+    let manifest: serde_json::Value = serde_json::from_str(&dir.read("tw-manifest.json")).unwrap();
+    let overridden: Vec<&str> =
+        manifest["vars_overridden"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(
+        overridden,
+        [
+            "--late",
+            "--media",
+            "--selector",
+            "--spacing-dark",
+            "--spacing-layer",
+            "--spacing-legacy",
+            "--spacing-media",
+            "--supports",
+            "--twice"
+        ]
+    );
+    // The value is the first one's, as it was; one set on some elements only has none.
+    for (name, value) in [("--plain", "1rem"), ("--same", "1rem"), ("--twice", "1rem"), ("--spacing-legacy", "1rem")] {
+        assert_eq!(manifest["vars"][name], value, "{name}");
+    }
+    assert!(manifest["vars"]["--only-media"].is_null());
+    // Tailwind's own theme has none: what it writes out is the theme's value.
+    assert!(overridden.iter().all(|name| !name.starts_with("--color-") && !name.starts_with("--default-")));
+}
+
 /// The generator is installed once per Tailwind version, where the user's
 /// cache is: here a cache of the test's own, so that it is installed.
 #[test]

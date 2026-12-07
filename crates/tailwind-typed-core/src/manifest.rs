@@ -46,6 +46,12 @@ pub struct Manifest {
     /// CSS custom properties defined by `@theme` or the legacy CSS. `None` when
     /// defined only on some element, so the value depends on context.
     pub vars: HashMap<String, Option<String>>,
+    /// The `vars` with a value that are given another one somewhere (under a
+    /// selector, in a media query, in a later rule): the value is not the one
+    /// every element has. `None` in a manifest of a generator that doesn't
+    /// say (0.2.3 and older).
+    #[serde(default)]
+    pub vars_overridden: Option<HashSet<String>>,
     /// Patterns for variables defined outside CSS (inline styles). Trailing `*` = prefix.
     pub extra_vars: Vec<String>,
     /// Class name → why using it is unsafe given the legacy CSS (a `tw!` error).
