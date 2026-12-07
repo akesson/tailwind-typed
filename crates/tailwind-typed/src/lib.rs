@@ -56,8 +56,11 @@
 //! ```
 //!
 //! They fail to compile when the property is undefined, is not a length in px
-//! or rem (a color, `calc(…)`, `50%`), is defined on some elements only, or
-//! is set outside CSS (`extra_vars`).
+//! or rem (a color, `calc(…)`, `50%`), has another value somewhere (under
+//! `.dark`, in a media query), is defined on some elements only, or is set
+//! outside CSS (`extra_vars`). A property of a legacy stylesheet keeps its
+//! number when the stylesheet changes, until `cargo tw manifest` runs: the
+//! build doesn't follow legacy stylesheets, `cargo tw check` does.
 //!
 //! Everything it knows comes from `tw-manifest.json`, generated from the
 //! pinned Tailwind's design system by `cargo tw manifest`. The macro uses the

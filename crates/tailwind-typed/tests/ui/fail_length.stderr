@@ -57,3 +57,11 @@ error: tw_rem! takes the name of a custom property: tw_rem!("--space-400")
    |
 10 | const H: f32 = tw_rem!("--space-100", "--space-200");
    |                                       ^^^^^^^^^^^^^
+
+error: `--gutter` is `1rem`, but has another value somewhere (under a selector, in a media query or in a later rule), so it has no one value
+         |  --gutter
+         |  ^^^^^^^^
+  --> tests/ui/fail_length.rs:11:23
+   |
+11 | const I: f64 = tw_px!("--gutter");
+   |                       ^^^^^^^^^^

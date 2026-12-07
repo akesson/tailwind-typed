@@ -213,6 +213,14 @@ if (flags.has('--order')) {
 
 const vars = {}
 for (const [name, { value }] of ds.theme.entries()) vars[name] = value.replace(/\s+/g, ' ')
+// The values a custom property is given anywhere but where `vars` has its value
+// from: under a selector, in a media query, in a later rule. One that differs
+// makes the property one without a value of its own (`vars_overridden`).
+const elsewhere = new Map() // name -> Set(value)
+const alsoSet = (prop, value) => {
+  if (!elsewhere.has(prop)) elsewhere.set(prop, new Set())
+  elsewhere.get(prop).add(value.replace(/\s+/g, ' '))
+}
 
 // ---------------------------------------------------------------------------
 // B. Legacy CSS: what its selectors put on elements (compared with Tailwind in section 4).
@@ -238,12 +246,14 @@ for (const file of legacyFiles) {
     if (ctx.some((c) => /^@(-\w+-)?keyframes/.test(c))) return
     for (const sel of rule.selectors) {
       if (ctx.length === 0 && sel.trim() === ':root') {
-        rule.walkDecls(/^--/, (d) => { vars[d.prop] ??= flat(d.value) })
+        // The first value is the one `vars` has (a theme's before a stylesheet's):
+        // a browser takes another, so a later one that differs is an override.
+        rule.walkDecls(/^--/, (d) => { if (d.prop in vars) alsoSet(d.prop, flat(d.value)); else vars[d.prop] = flat(d.value) })
         continue
       }
       // Set somewhere other than :root (`.progress { --size: … }`): defined,
       // but its value depends on the element, so it carries no value.
-      rule.walkDecls(/^--/, (d) => { if (!(d.prop in vars)) localVars.add(d.prop) })
+      rule.walkDecls(/^--/, (d) => { alsoSet(d.prop, flat(d.value)); if (!(d.prop in vars)) localVars.add(d.prop) })
       const ast = selectorParser().astSync(sel)
       const nodes = ast.nodes[0]?.nodes ?? []
       const simple = ctx.length === 0 && nodes.length === 1 && nodes[0].type === 'class'
@@ -278,6 +288,17 @@ if (flags.has('--legacy-classes')) {
 }
 
 const compiled = await compile(inputCss, loadOptions) // for its @source list
+
+// What the input stylesheet itself sets outside `@theme` (`.dark { --color-bg: … }`,
+// `@layer base { :root { … } }`) is another value too. Not Tailwind's own
+// `@layer theme`, where the theme's values are written out, some in other words.
+postcss.parse(compiled.build([]), { map: false }).walkDecls(/^--/, (d) => {
+  for (let p = d.parent; p && p.type !== 'root'; p = p.parent) {
+    if (p.type !== 'atrule') continue
+    if (/^(-\w+-)?keyframes$|^property$/.test(p.name) || (p.name === 'layer' && p.params === 'theme')) return
+  }
+  alsoSet(d.prop, d.value)
+})
 
 function realPath(f) { try { return fs.realpathSync(f) } catch { return path.resolve(f) } }
 
@@ -839,6 +860,11 @@ const manifest = {
   // name -> value; null when defined only on some element (value unknown)
   vars: Object.fromEntries([...Object.entries(vars), ...[...localVars].filter((v) => !(v in vars)).map((v) => [v, null])]
     .sort(([a], [b]) => a.localeCompare(b))),
+  // The vars with a value that are given another one somewhere (under a
+  // selector, in a media query, in a later rule): no one value holds everywhere.
+  vars_overridden: Object.keys(vars)
+    .filter((name) => [...(elsewhere.get(name) ?? [])].some((value) => value !== vars[name]))
+    .sort((a, b) => a.localeCompare(b)),
   // patterns (trailing `*` = prefix) for vars set outside CSS, e.g. inline styles
   extra_vars: config.extra_vars ?? [],
   collisions,

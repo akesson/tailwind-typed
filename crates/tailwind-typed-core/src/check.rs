@@ -1000,7 +1000,7 @@ fn banned_utility<'a>(m: &'a Manifest, utility: &str) -> Option<(&'a str, &'a st
 }
 
 /// A config pattern: exact, or a prefix when it ends in `*`.
-fn pattern_matches(pat: &str, s: &str) -> bool {
+pub(crate) fn pattern_matches(pat: &str, s: &str) -> bool {
     match pat.strip_suffix('*') {
         Some(prefix) => s.starts_with(prefix),
         None => s == pat,
@@ -1039,7 +1039,7 @@ fn var_refs(utility: &str) -> Vec<(&str, (usize, usize))> {
     out
 }
 
-pub(crate) fn var_defined(m: &Manifest, name: &str, local: &[&str]) -> bool {
+fn var_defined(m: &Manifest, name: &str, local: &[&str]) -> bool {
     m.vars.contains_key(name)
         || name.starts_with("--tw-")
         || local.contains(&name)
@@ -1048,7 +1048,7 @@ pub(crate) fn var_defined(m: &Manifest, name: &str, local: &[&str]) -> bool {
 
 /// The variable's value with `var(--other)` chains followed, if it's known
 /// and doesn't depend on another unknown variable.
-pub(crate) fn var_value<'a>(m: &'a Manifest, name: &str) -> Option<&'a str> {
+fn var_value<'a>(m: &'a Manifest, name: &str) -> Option<&'a str> {
     let mut value = m.vars.get(name)?.as_deref()?;
     for _ in 0..10 {
         let Some(inner) = value.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) else { break };
