@@ -5,6 +5,19 @@
   --animate-marquee: marquee 30s linear infinite;
   /* A name that starts with a digit: `text-sm/2xs` */
   --leading-2xs: 1.1;
+  /* Tokens an arbitrary value may repeat: `text-[0.8888rem]` is `text-5` */
+  --text-5: 0.8888rem;
+  --tracking-1: 0.0125rem;
+  /* Also within rounding of `0.013rem`: the message names one value */
+  --tracking-2: 0.0126rem;
+  /* A numbered key that is no multiple of `--spacing`: `h-18` is 4.75rem, not 4.5rem */
+  --spacing-18: 4.75rem;
+  /* …but not one that has another value somewhere */
+  --radius-card: 0.3rem;
+}
+
+.dark {
+  --radius-card: 0.4rem;
 }
 
 @source "./scan";

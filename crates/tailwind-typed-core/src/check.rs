@@ -246,7 +246,11 @@ fn check_values(m: &Manifest, c: &Candidate, local_vars: &[&str], d: &mut impl F
             ok = false;
         }
     }
-    for msg in [var_type_mismatch(m, c.utility), hex_is_token(m, c.utility)].into_iter().flatten() {
+    for msg in
+        [var_type_mismatch(m, c.utility), hex_is_token(m, c.utility), crate::named::arbitrary_is_named(m, c.utility)]
+            .into_iter()
+            .flatten()
+    {
         d(us, ue, msg);
         ok = false;
     }
@@ -1094,12 +1098,18 @@ fn var_type_mismatch(m: &Manifest, utility: &str) -> Option<String> {
     None
 }
 
+/// `root-[value]/modifier` in parts: `("bg", "#caedd5", "/50")`, the
+/// modifier with its `/` (`""` without one).
+pub(crate) fn arbitrary_parts(utility: &str) -> Option<(&str, &str, String)> {
+    let (base, modifier) = split_modifier(utility);
+    let open = base.find("-[")?;
+    let value = base[open + 2..].strip_suffix(']')?;
+    Some((&base[..open], value, modifier.map(|md| format!("/{md}")).unwrap_or_default()))
+}
+
 /// `bg-[#caedd5]` when `--success-200: #caedd5` exists.
 fn hex_is_token(m: &Manifest, utility: &str) -> Option<String> {
-    let (base, modifier) = split_modifier(utility);
-    let open = base.find("-[#")?;
-    let root = &base[..open];
-    let hex = base[open + 2..].strip_suffix(']')?;
+    let (root, hex, modifier) = arbitrary_parts(utility)?;
     let want = normalize_hex(hex)?;
     let mut matches: Vec<&str> = m
         .vars
@@ -1112,7 +1122,6 @@ fn hex_is_token(m: &Manifest, utility: &str) -> Option<String> {
     }
     matches.sort_unstable();
     matches.truncate(3);
-    let modifier = modifier.map(|md| format!("/{md}")).unwrap_or_default();
     let fixes: Vec<String> = matches
         .iter()
         .map(|var| {

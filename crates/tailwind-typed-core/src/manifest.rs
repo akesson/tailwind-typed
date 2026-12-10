@@ -54,6 +54,12 @@ pub struct Manifest {
     pub vars_overridden: Option<HashSet<String>>,
     /// Patterns for variables defined outside CSS (inline styles). Trailing `*` = prefix.
     pub extra_vars: Vec<String>,
+    /// Functional root → the value each of its named classes sets, where an
+    /// arbitrary value of the root sets the same properties to the value as
+    /// written (`tracking` → `0.0125rem` is `tracking-1`). Empty in a manifest
+    /// of a generator that doesn't say (0.2.4 and older).
+    #[serde(default)]
+    pub canonical: HashMap<String, Canonical>,
     /// Class name → why using it is unsafe given the legacy CSS (a `tw!` error).
     pub collisions: HashMap<String, String>,
     /// Class name → legacy elements Tailwind's rule already styles, because
@@ -82,6 +88,18 @@ pub struct Manifest {
     pub shared_classes: HashSet<String>,
     #[serde(skip)]
     sample_signatures: std::sync::OnceLock<Vec<u64>>,
+}
+
+/// What the named classes of one functional root set: see [`Manifest::canonical`].
+#[derive(Debug, Default, Deserialize)]
+pub struct Canonical {
+    /// A value (`0.0125rem`, `500`) → the classes that set it.
+    #[serde(default)]
+    pub values: BTreeMap<String, Vec<String>>,
+    /// What a bare number of the root is a multiple of (`h-13` is 13 × `0.25rem`).
+    /// Its multiples are not in `values`.
+    #[serde(default)]
+    pub step: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
