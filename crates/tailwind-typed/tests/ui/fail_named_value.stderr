@@ -1,0 +1,7 @@
+error: `h-[1rem]` is `h-4`; write that
+         |  flex h-[1rem]
+         |       ^^^^^^^^
+ --> tests/ui/fail_named_value.rs:4:17
+  |
+4 |     let _ = tw!("flex h-[1rem]");
+  |                 ^^^^^^^^^^^^^^^

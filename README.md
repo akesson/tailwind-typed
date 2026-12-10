@@ -141,6 +141,30 @@ All three fail to compile when a class:
 | undefined CSS variable | `p-(--spcae-100)` | undefined CSS variable; did you mean `--space-100`? |
 | variable value doesn't fit the property Tailwind picks | `bg-(--space-200)` | sets `background-color` but `--space-200` is `0.5rem` … |
 | hex literal that a token already holds | `bg-[#caedd5]` | `#caedd5` is the value of `--success-200`; write `bg-(--success-200)` |
+| arbitrary value that a class of the same root sets | `h-[1rem]`, `tracking-[0.0125rem]` | `h-[1rem]` is `h-4`; write that |
+| …or differs from a token's only by rounding | `tracking-[0.013rem]` | differs from `tracking-1` (`0.0125rem`) only by rounding; write `tracking-1` |
+
+**An arbitrary value the theme has a name for.** `root-[value]` is an error when a class of the same
+root sets the same properties to that value: a theme token (`--tracking-1: 0.0125rem` gives
+`tracking-1`), a multiple of the spacing (`w-[3.3125rem]` is `w-13.25`), a named one (`leading-[1.5]`
+is `leading-normal`). The suggested class keeps the modifier (`text-[0.8888rem]/6` is `text-5/6`)
+and passes every other check, so a class that collides with a legacy one, or is banned, is not
+suggested. It is also an error when the value differs from a token or a named value (not a multiple of
+the spacing) only by rounding: by at most half a unit of the last decimal of the less precise one,
+which has three decimals or more (`0.013rem` and `0.0125rem`, `0.88875rem` and `0.8888rem`; `1rem`
+and `1.1rem` are two values). What is not one of these:
+
+- another unit: `tracking-[0.2px]` is not `tracking-1`. A rem is the root's font size, 16px only
+  by default, so the two are different CSS.
+- a class that sets more: `text-[0.875rem]` is not `text-sm` when `text-sm` sets a `line-height` too.
+- a token that has another value somewhere (under `.dark`, in a media query, in a later rule), is set
+  outside CSS (`extra_vars`) or on some elements only: its class doesn't set one value.
+- a token of another root: `w-[1rem]` is `w-4`, never `w-(--space-400)` because that is `1rem` too.
+- a value with `var()`, `calc()`, a type hint (`text-[length:…]`) or `%`, an arbitrary property
+  (`[letter-spacing:…]`), a negative utility (`-mt-[1rem]`).
+
+The manifest of a `cargo-tw` before 0.2.5 doesn't say what named classes set: with it, this is not
+checked.
 
 ## Token values in Rust
 
@@ -204,6 +228,10 @@ Nothing is a hand-written table. `crates/cargo-tw/generator/tw-manifest.mjs` loa
   version validates values (4.3 requires `data-[…]`/`aria-[…]` to form an attribute selector);
 - custom properties from `@theme` and the legacy CSS, with their values, and which of them have
   another value somewhere (under a selector, in a media query, in a later rule);
+- for each functional root whose arbitrary value goes into its declarations as written
+  (`tracking-[1.2345rem]`), the value each of its named classes sets, with `var()` and `calc()`
+  resolved (`tracking-1` is `0.0125rem`), and what a bare number of it is a multiple of (`h-13` is 13
+  × `0.25rem`);
 - legacy classes Tailwind also generates, checked two ways:
   - **usage:** legacy `.X { }` adds or changes declarations on your Tailwind element. Values are
     compared after resolving `var()` and `calc()`, so `calc(2 * var(--space-100))` equals

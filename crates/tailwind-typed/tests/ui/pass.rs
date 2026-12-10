@@ -15,7 +15,7 @@ fn main() {
     assert_eq!(BADGE, "inline-flex items-center gap-(--space-100) px-(--space-200) font-(--font-weight-medium)");
     assert_eq!(tw!("  flex\n   p-2  "), "flex p-2");
     assert_eq!(tw!("flex").as_str(), "flex");
-    let _ = tw!("bg-(--success-200) md:font-medium max-w-[30rem] [&:hover]:underline");
+    let _ = tw!("bg-(--success-200) md:font-medium max-w-[30.1rem] [&:hover]:underline");
 
     let surface = tw!("bg-white");
     let full_width = true;

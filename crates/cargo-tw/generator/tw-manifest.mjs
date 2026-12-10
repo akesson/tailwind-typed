@@ -142,8 +142,15 @@ if (typeof ds.utilities?.keys !== 'function' || typeof ds.variants?.kind !== 'fu
 // `<nested selector/at-rule>{property}` when the utility nests (space-x-*), so
 // `space-x-2` and `ms-2` don't look like they conflict.
 
+// Asked once per candidate: sections 1, 2 and 6 ask about the same classes.
+// Callers share the answer, so none may change it.
+const declsAnswers = new Map()
 /** @returns {{key: string, prop: string, value: string, important: boolean}[] | null} */
 function decls(candidate) {
+  if (!declsAnswers.has(candidate)) declsAnswers.set(candidate, declsOf(candidate))
+  return declsAnswers.get(candidate)
+}
+function declsOf(candidate) {
   const css = ds.candidatesToCss([candidate])[0]
   if (!css) return null
   const out = []
@@ -844,6 +851,129 @@ const legacy = {}
   }
 }
 
+// ---------------------------------------------------------------------------
+// 6. The value each named class of a root sets: `tracking-1` is `0.0125rem`,
+// `h-4` is `1rem`, so `tracking-[0.0125rem]` is better written `tracking-1`.
+// A root is here for the units whose arbitrary value it puts into each of its
+// declarations as written (`tracking-[1.2345rem]` sets `letter-spacing:
+// 1.2345rem`, and `--tw-tracking` to the same); a class of it when it sets the
+// same properties, each to one value in such a unit, through custom properties
+// that have that value on every element.
+
+const overridden = new Set(Object.keys(vars).filter((name) => [...(elsewhere.get(name) ?? [])].some((value) => value !== vars[name])))
+const extraVar = (name) => (config.extra_vars ?? []).some((p) => (p.endsWith('*') ? name.startsWith(p.slice(0, -1)) : name === p))
+// `value` as a number and its unit, `{n, u}`, or null: a length, a number,
+// `var(--x)` of one, and `calc()` arithmetic of them (`calc(var(--spacing) * 4)`).
+function quantity(value, depth = 0) {
+  const src = value.replace(/\s+/g, '')
+  let i = 0
+  const fail = () => { throw 0 }
+  const atom = () => {
+    if (src.startsWith('calc(', i) || src[i] === '(') {
+      i = src.indexOf('(', i) + 1
+      const x = sum()
+      if (src[i++] !== ')') fail()
+      return x
+    }
+    const ref = /^var\((--[\w.-]+)\)/.exec(src.slice(i))
+    if (ref) {
+      const name = ref[1]
+      // One that is set elsewhere, or set only on some elements, has no one value.
+      if (depth > 10 || typeof vars[name] !== 'string' || overridden.has(name) || localVars.has(name) || extraVar(name)) fail()
+      i += ref[0].length
+      return quantity(vars[name], depth + 1) ?? fail()
+    }
+    const m = /^-?(\d+\.?\d*|\.\d+)(px|rem|em)?/.exec(src.slice(i))
+    if (!m) fail()
+    i += m[0].length
+    return { n: parseFloat(m[0]), u: m[2] ?? '' }
+  }
+  const product = () => {
+    let a = atom()
+    while (src[i] === '*' || src[i] === '/') {
+      const op = src[i++]
+      const b = atom()
+      if (op === '*') { if (a.u && b.u) fail(); a = { n: a.n * b.n, u: a.u || b.u } }
+      else { if (b.u || b.n === 0) fail(); a = { n: a.n / b.n, u: a.u } }
+    }
+    return a
+  }
+  const sum = () => {
+    let a = product()
+    while (src[i] === '+' || src[i] === '-') {
+      const op = src[i++]
+      const b = product()
+      if (a.u !== b.u) fail()
+      a = { n: op === '+' ? a.n + b.n : a.n - b.n, u: a.u }
+    }
+    return a
+  }
+  try { const x = sum(); return i === src.length ? x : null } catch { return null }
+}
+// `{n, u}` as the manifest writes it (`0.0125rem`), or null for a number that
+// has no short decimal form: `aspect-video` is 16/9, which no written value is.
+// (`0.3 * 3` is 0.8999999999999999 in floats, and 0.9.)
+function written(q) {
+  const s = String(+q.n.toPrecision(10))
+  return /e/.test(s) || +s !== +q.n.toPrecision(15) ? null : `${s}${q.u}`
+}
+// Declarations of the candidate's own rule, none nested or `!important`.
+const plain = (ds_) => !!ds_?.length && ds_.every((d) => d.key === d.prop && !d.important)
+// The one value `candidate` sets every property it sets to, or null.
+function oneValue(candidate) {
+  const ds_ = decls(candidate)
+  if (!plain(ds_)) return null
+  const values = new Set(ds_.map((d) => d.value))
+  return values.size === 1 ? quantity([...values][0]) : null
+}
+const PASS_UNITS = ['rem', 'px', 'em', '']
+const namedValues = {}
+{
+  const passes = new Map() // root -> Map(unit -> PropSet)
+  for (const root of functionalRoots) {
+    const byUnit = new Map()
+    for (const u of PASS_UNITS) {
+      const sample = `1.2345${u}`
+      const ds_ = decls(`${root}-[${sample}]`)
+      if (plain(ds_) && ds_.every((d) => d.value === sample)) byUnit.set(u, intern(ds_))
+    }
+    if (byUnit.size) passes.set(root, byUnit)
+  }
+  const entry = (root) => (namedValues[root] ??= { values: {} })
+  for (const name of classNames) {
+    const root = rootOf(name)
+    const byUnit = name.startsWith('-') ? undefined : passes.get(root)
+    if (!byUnit) continue
+    const q = oneValue(name)
+    if (q === null || byUnit.get(q.u) !== classes[name] >> 1) continue
+    const key = written(q)
+    if (key !== null) (entry(root).values[key] ??= []).push(name)
+  }
+  // Bare multiples (`h-13` is 13 × `--spacing`), which the list has only some of.
+  for (const [root, byUnit] of passes) {
+    const [one, many] = [oneValue(`${root}-1`), oneValue(`${root}-13`)]
+    if (one === null || many === null || one.u !== many.u || one.n === 0) continue
+    if (Math.abs(many.n - 13 * one.n) > 1e-9 || byUnit.get(one.u) !== props(`${root}-13`)) continue
+    const step = written(one)
+    if (step !== null) entry(root).step = step
+  }
+  for (const [root, e] of Object.entries(namedValues)) {
+    // A multiple of the step (`h-4` is 4 × `0.25rem`) is found as one, so the
+    // list need not have it. Not one the theme gives another value
+    // (`--spacing-18: 4.75rem`): `h-18` is listed under that.
+    const step = e.step === undefined ? null : quantity(e.step)
+    const multiple = (name, value) => {
+      const n = name.slice(root.length + 1)
+      return step !== null && /^\d+(\.\d+)?$/.test(n) && written({ n: +n * step.n, u: step.u }) === value
+    }
+    const values = Object.entries(e.values)
+      .map(([k, v]) => [k, v.filter((name) => !multiple(name, k)).sort()])
+      .filter(([, v]) => v.length)
+      .sort(([a], [b]) => a.localeCompare(b))
+    e.values = Object.fromEntries(values)
+  }
+}
+
 const manifest = {
   version: MANIFEST_VERSION,
   generator: 'tailwind-typed/generator/tw-manifest.mjs',
@@ -862,9 +992,7 @@ const manifest = {
     .sort(([a], [b]) => a.localeCompare(b))),
   // The vars with a value that are given another one somewhere (under a
   // selector, in a media query, in a later rule): no one value holds everywhere.
-  vars_overridden: Object.keys(vars)
-    .filter((name) => [...(elsewhere.get(name) ?? [])].some((value) => value !== vars[name]))
-    .sort((a, b) => a.localeCompare(b)),
+  vars_overridden: [...overridden].sort((a, b) => a.localeCompare(b)),
   // patterns (trailing `*` = prefix) for vars set outside CSS, e.g. inline styles
   extra_vars: config.extra_vars ?? [],
   collisions,
@@ -883,6 +1011,9 @@ const manifest = {
   // Legacy stylesheets (relative to the manifest) → hash of what the manifest takes from them (section 5),
   // or `bytes:` and the hash of their content. Only `cargo tw` checks them.
   legacy,
+  // root -> the value each of its named classes sets (section 6), and `step`:
+  // what a bare number of it is a multiple of.
+  canonical: Object.fromEntries(Object.entries(namedValues).sort(([a], [b]) => a.localeCompare(b))),
 }
 const out = stringify(manifest)
 if (flags.has('--wrap')) await emit(JSON.stringify(collisions) + '\n')

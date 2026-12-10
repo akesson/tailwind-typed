@@ -41,7 +41,7 @@ fn accepts_each(input: &str) {
 #[test]
 fn accepts_valid_classes() {
     accepts("flex items-center gap-2 p-4 px-(--space-200) text-sm text-red-500 bg-white");
-    accepts("inline-flex size-[1.5rem] p-(--space-100) font-(--font-weight-medium) max-w-[30rem]");
+    accepts("inline-flex size-[1.3rem] p-(--space-100) font-(--font-weight-medium) max-w-[30.1rem]");
     // bare values getClassList() doesn't list
     accepts_each("p-13 p-13.25 w-7/9 opacity-37 z-13 grid-cols-13 -mt-13 basis-1/2 aspect-16/9");
     // modifiers
@@ -129,6 +129,47 @@ fn bug3_h1_legacy_size_scale() {
     rejects("h-1", "h-1", "calc(0.64 * var(--size))");
     // Equal after resolving tokens: legacy .p-2 = calc(2 * 0.25rem) = Tailwind's.
     accepts("p-2 flex");
+}
+
+#[test]
+fn arbitrary_value_that_a_named_class_sets() {
+    // A theme token of the same root (`--tracking-1: 0.0125rem`, `--text-5: 0.8888rem`).
+    rejects("tracking-[0.0125rem]", "tracking-[0.0125rem]", "is `tracking-1`; write that");
+    // `--spacing-18: 4.75rem`: `h-18` is that, not 18 × 0.25rem.
+    rejects("h-[4.75rem]", "h-[4.75rem]", "is `h-19` or `h-18`");
+    accepts("h-[4.5rem]");
+    rejects("md:text-[0.8888rem]", "text-[0.8888rem]", "is `text-5`");
+    rejects("leading-[1.5]", "leading-[1.5]", "is `leading-normal`");
+    // A multiple of the spacing (1rem = 4 × 0.25rem), also as Tailwind doesn't list it.
+    rejects("h-[1rem]", "h-[1rem]", "is `h-4`");
+    rejects("w-[3.3125rem]", "w-[3.3125rem]", "is `w-13.25`");
+    rejects("h-[1px]", "h-[1px]", "is `h-px`");
+    // Two names for the value: both.
+    rejects("w-[16rem]", "w-[16rem]", "is `w-64` or `w-3xs`");
+    // The modifier goes with it.
+    rejects("text-[0.8888rem]/6", "text-[0.8888rem]/6", "is `text-5/6`");
+    // Only by rounding, either way.
+    rejects(
+        "tracking-[0.013rem]",
+        "tracking-[0.013rem]",
+        "differs from `tracking-1` (`0.0125rem`) only by rounding; write `tracking-1`",
+    );
+    rejects("text-[0.889rem]", "text-[0.889rem]", "`text-5` (`0.8888rem`)");
+    rejects("text-[0.88875rem]", "text-[0.88875rem]", "`text-5` (`0.8888rem`)");
+    accepts_each("text-[0.89rem] tracking-[0.014rem] h-[1.1rem] w-[3.3rem] h-[1.0001rem]");
+    // No px↔rem: `0.2px` is not `0.0125rem` where the root font size isn't 16px.
+    accepts_each("tracking-[0.2px] h-[16px] text-[14.2208px]");
+    // `text-sm` also sets `line-height`, so `text-[0.875rem]` is not it.
+    accepts("text-[0.875rem]");
+    // A token with another value under `.dark` has no one value.
+    accepts("rounded-[0.3rem]");
+    // `font-medium` collides with a legacy class, `font-bold` is banned: not suggested.
+    accepts_each("font-[500] font-[700]");
+    rejects("font-[300]", "font-[300]", "is `font-light`");
+    // `h-1` collides too (the legacy CSS has another size scale).
+    accepts("h-[0.25rem]");
+    // Not a quantity, or of another root.
+    accepts_each("text-[length:0.8888rem] -mt-[1rem] mt-[-1rem] w-[50%] tracking-[var(--tracking-1)]");
 }
 
 #[test]

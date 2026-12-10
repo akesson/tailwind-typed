@@ -7,6 +7,7 @@ pub mod format;
 pub mod legacy;
 pub mod length;
 mod manifest;
+mod named;
 pub mod project;
 #[cfg(feature = "syn")]
 pub mod tails;
