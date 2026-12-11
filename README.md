@@ -315,11 +315,11 @@ disagreements.
    line, and warns when it is the older):
 
    ```sh
-   cargo binstall cargo-tw@0.2.5          # prebuilt binary (Linux, macOS, Windows)
-   cargo install cargo-tw@0.2.5 --locked  # or built from source
+   cargo binstall cargo-tw@0.2.6          # prebuilt binary (Linux, macOS, Windows)
+   cargo install cargo-tw@0.2.6 --locked  # or built from source
    ```
 
-   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.2.5 cargo-tw`
+   Straight from the repository: `cargo install --git https://github.com/akesson/tailwind-typed --tag v0.2.6 cargo-tw`
    (`cargo binstall --git … cargo-tw` for the binary).
 
    It embeds the Node generator and installs `tailwindcss` and `@tailwindcss/oxide` of the version in
