@@ -54,6 +54,7 @@ pub fn parse_format(value: &str) -> Result<Format, Diagnostic> {
                     start: i,
                     end: i + 1,
                     message: "unmatched `}` in format string (write `}}`)".into(),
+                    fix: None,
                 })
             }
             b'{' => {
@@ -61,6 +62,7 @@ pub fn parse_format(value: &str) -> Result<Format, Diagnostic> {
                     start: i,
                     end: value.len(),
                     message: "unclosed `{` in format string".into(),
+                    fix: None,
                 })?;
                 let touches = |b: Option<&u8>| b.is_some_and(|b| !b.is_ascii_whitespace());
                 if touches(i.checked_sub(1).and_then(|p| bytes.get(p))) || touches(bytes.get(end)) {
@@ -72,6 +74,7 @@ pub fn parse_format(value: &str) -> Result<Format, Diagnostic> {
                              so every class is written out where tw! can check it",
                             &value[i..end]
                         ),
+                        fix: None,
                     });
                 }
                 let inner = &value[i + 1..end - 1];
@@ -80,6 +83,7 @@ pub fn parse_format(value: &str) -> Result<Format, Diagnostic> {
                         start: i,
                         end,
                         message: format!("`{}`: format specs don't apply to class lists", &value[i..end]),
+                        fix: None,
                     });
                 }
                 pieces.push(value[copied..i].to_string());

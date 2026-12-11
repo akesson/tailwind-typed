@@ -476,8 +476,9 @@ to the app whose CSS it ships: link its directory to that project, as for a crat
 | `cargo tw inline [--check]` | write `@source inline("…")` with every class written in those literals |
 | `cargo tw lint` | list rsx `class:` strings nothing checks (also in `if`/`match` branches), and `unchecked(…)` uses; fails on the former |
 | `cargo tw migrate [--check]` | wrap the `class:` strings that pass the check in `tw!` |
+| `cargo tw verify [--fix]` | check the class lists in every `tw!`, `tw_fmt!` and `#[tw]` literal as the macros do, without compiling, and list every error in them; `--fix` writes the class an arbitrary value is named by |
 | `cargo tw dead` | list legacy CSS classes no source file spells out |
-| `cargo tw check` | `manifest --check`, `fmt --check`, `inline --check` (if configured), `lint` (if enabled), that `cargo-tw` matches the `tailwind-typed` in `Cargo.lock`, and that no app compiles a crate checked against other projects only |
+| `cargo tw check` | `manifest --check`, `fmt --check`, `inline --check` (if configured), `verify`, `lint` (if enabled), that `cargo-tw` matches the `tailwind-typed` in `Cargo.lock`, and that no app compiles a crate checked against other projects only |
 | `cargo tw install` | install the generator for the configured Tailwind into the user cache (for CI images) |
 
 Every command but `init` takes `--all`: it runs for every project in the Cargo workspace, each
@@ -535,13 +536,24 @@ string literals in `tw_fmt!` argument branches count as class literals.
   Tailwind emit a class, so where the manifest has emission hazards, the strings that are the only
   plain spelling of such a class are left alone too: wrapped, the next manifest would report the
   `tw!` use as the first to emit it. Fix the legacy rule or allow the class, then migrate again.
+- **verify** checks the class lists of the literals against the manifest as the macros do, and lists
+  every error as `file:line:column`. A build stops at the first crate with an error, and doesn't
+  check the crates that depend on it, so after a theme change or an upgrade `cargo check` shows only
+  some of them. `--fix` writes the class where an arbitrary value has exactly one name
+  (`"flex h-[1rem]"` → `"flex h-4"`), then lists what is left; with two (`max-w-[18rem]` is
+  `max-w-72` or `max-w-2xs`) the choice is yours. A string inside a format string's placeholder, or
+  a literal with escape sequences, is listed but not written. What the build checks with the
+  values of consts (`{BASE}`'s classes, conflicts across `tw_fmt!` parts) is not checked here, nor
+  are the placeholders themselves: a `tw!` placeholder that isn't a const path, one that isn't Rust,
+  a `tw_fmt!` argument that is missing or unused.
+  Run `cargo tw fmt` after `--fix`: the named class may sort elsewhere.
 - **dead** is a candidate list, not a deletion list. Classes inside `tw!` literals don't count as
   uses (those are Tailwind's), except legacy classes allowed by `allow_legacy_classes`. Classes
   assembled at runtime (`format!`, derive macros that build class names from a prefix) are reported
   although they're used.
 
 Node is needed for `install`, and for `init`, `manifest`, `fmt` and `dead`: they ask Tailwind's design system or parse
-the legacy CSS with PostCSS. `inline` and `lint` are pure Rust, and so is `migrate` unless the
+the legacy CSS with PostCSS. `inline`, `lint` and `verify` are pure Rust, and so is `migrate` unless the
 manifest has emission hazards.
 
 ## Editor support

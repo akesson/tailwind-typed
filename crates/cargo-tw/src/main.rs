@@ -7,8 +7,9 @@
 //! cargo tw inline [--check]               write @source inline(…) with every checked class
 //! cargo tw lint                           list rsx `class:` strings nothing checks
 //! cargo tw migrate [--check]              wrap the rsx `class:` strings that pass the check in `tw!`
+//! cargo tw verify [--fix]                 check every `tw!`/`tw_fmt!`/`#[tw]` literal as the macros do, without compiling
 //! cargo tw dead                           legacy CSS classes no source mentions (needs Node)
-//! cargo tw check                          `manifest`, `fmt` and `inline` with `--check`, plus `lint` if enabled: for CI
+//! cargo tw check                          `manifest`, `fmt` and `inline` with `--check`, `verify`, plus `lint` if enabled: for CI
 //! cargo tw install                        install the generator for the configured Tailwind (needs Node)
 //! ```
 //!
@@ -44,9 +45,12 @@ commands:
   inline [--check]               write @source inline(…) with every checked class
   lint                           list rsx `class:` strings nothing checks
   migrate [--check]              wrap the rsx `class:` strings that pass the check in `tw!`
+  verify [--fix]                 check every `tw!`/`tw_fmt!`/`#[tw]` literal as the macros
+                                 do, without compiling; `--fix` writes the one class an
+                                 arbitrary value is named by
   dead                           legacy CSS classes no source mentions (needs Node)
-  check                          `manifest`, `fmt` and `inline` with `--check`, plus
-                                 `lint` if enabled: for CI
+  check                          `manifest`, `fmt` and `inline` with `--check`, `verify`,
+                                 plus `lint` if enabled: for CI
   install                        install the generator for the configured Tailwind
                                  into the user cache (needs Node), e.g. in a CI image
 
@@ -87,6 +91,7 @@ enum Command {
     Inline { check: bool },
     Lint,
     Migrate { check: bool },
+    Verify { fix: bool },
     Dead,
     Check,
     Install,
@@ -101,6 +106,7 @@ impl Command {
             "inline" => Command::Inline { check: false },
             "lint" => Command::Lint,
             "migrate" => Command::Migrate { check: false },
+            "verify" => Command::Verify { fix: false },
             "dead" => Command::Dead,
             "check" => Command::Check,
             "install" => Command::Install,
@@ -108,7 +114,7 @@ impl Command {
         })
     }
 
-    /// Sets `flag` (`--check` or `--report`); `false` if the command doesn't take it.
+    /// Sets `flag` (`--check`, `--report` or `--fix`); `false` if the command doesn't take it.
     fn set(&mut self, flag: &str) -> bool {
         match (self, flag) {
             (
@@ -119,6 +125,7 @@ impl Command {
                 "--check",
             ) => *check = true,
             (Command::Manifest { report, .. }, "--report") => *report = true,
+            (Command::Verify { fix }, "--fix") => *fix = true,
             _ => return false,
         }
         true
@@ -160,7 +167,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         match a.as_str() {
             "--config" => value("--config", &mut config)?,
             "--all" => all = true,
-            flag @ ("--input" | "--check" | "--report") => {
+            flag @ ("--input" | "--check" | "--report" | "--fix") => {
                 let Some((name, command)) = &mut named else {
                     return Err(format!("`{flag}` before the command; it goes after it"));
                 };
@@ -274,7 +281,10 @@ fn run_in(args: &Args, config: &Path, run: &[PathBuf]) -> Result<bool, String> {
     let project = || {
         // With `--all`, a broken link is already reported.
         let project = Project::new(config.to_path_buf(), !args.all, run)?;
-        if matches!(args.command, Command::Fmt { .. } | Command::Lint | Command::Migrate { .. } | Command::Check) {
+        if matches!(
+            args.command,
+            Command::Fmt { .. } | Command::Lint | Command::Migrate { .. } | Command::Verify { .. } | Command::Check
+        ) {
             for (dir, first) in project.reported_elsewhere() {
                 println!("{} is covered under {}", project.rel(dir), project.rel(first));
             }
@@ -299,6 +309,7 @@ fn run_in(args: &Args, config: &Path, run: &[PathBuf]) -> Result<bool, String> {
         }
         Command::Lint => lint(&project()?),
         Command::Migrate { check } => migrate(&project()?, check),
+        Command::Verify { fix } => verify(&project()?, fix),
         Command::Dead => dead(&project()?),
         Command::Check => check_all(&project()?),
     }
@@ -872,6 +883,138 @@ fn wrappable(src: &str, attr: &literals::Attribute, error: impl Fn(&str) -> Opti
         .collect())
 }
 
+/// What the macros would say about a class list of a literal.
+struct Finding {
+    /// Where to report it in the file: at the class, or at the literal when
+    /// the list is not its text as written (a string inside a placeholder,
+    /// escape sequences).
+    start: usize,
+    message: String,
+    /// The class, for a finding reported at the literal.
+    class: Option<String>,
+    /// What `--fix` writes, where the class is in the file.
+    edit: Option<(Span, String)>,
+}
+
+/// Every diagnostic the macros give the class lists of `file`'s literals,
+/// against `projects` (each project's name and manifest).
+fn literal_findings(file: &Source, projects: &[(&str, &tailwind_typed_core::Manifest)]) -> Vec<Finding> {
+    use tailwind_typed_core::{check_class_list, check_classes_in, format::parse_format, Checked};
+    let mut out = Vec::new();
+    for l in &file.literals {
+        let token = l.span.of(&file.text);
+        let Some(value) = literals::value(token) else { continue };
+        let (open, content, _) = literals::split_delimiters(token);
+        // Offsets in `value` are offsets in the source when nothing was unescaped.
+        let at = (open.starts_with('r') || !content.contains('\\')).then_some(l.span.start + open.len());
+        // Checked as written: a string's value has `\n` for each `\r\n`, one
+        // byte less, and `\r` is whitespace to the check too.
+        let value = if at.is_some() { content.to_string() } else { value };
+        let mut push = |at: Option<usize>, value: &str, checked: Checked| {
+            out.extend(checked.diagnostics.into_iter().map(|d| match at {
+                Some(at) => Finding {
+                    start: at + d.start,
+                    message: d.message,
+                    class: None,
+                    edit: d.fix.map(|fix| (Span { start: at + d.start, end: at + d.end }, fix)),
+                },
+                None => Finding {
+                    start: l.span.start,
+                    message: d.message,
+                    class: Some(value[d.start..d.end].to_string()),
+                    edit: None,
+                },
+            }))
+        };
+        if !l.format {
+            // A class list in a `tw_fmt!` argument.
+            push(at, &value, check_class_list(projects, &value));
+            continue;
+        }
+        let parsed = match parse_format(&value) {
+            Ok(parsed) => parsed,
+            Err(d) => {
+                push(at, &value, Checked { diagnostics: vec![d], keys: Vec::new() });
+                continue;
+            }
+        };
+        push(at, &value, check_classes_in(projects, &parsed.checked));
+        // `{if full { "w-full" } else { "" }}`: the branches `tw_fmt!` checks.
+        for ph in &parsed.placeholders {
+            let Ok(e) = syn::parse_str::<syn::Expr>(&ph.inner) else { continue };
+            for lit in tailwind_typed_core::tails::literals(&e) {
+                let inner = lit.value();
+                push(None, &inner, check_class_list(projects, &inner));
+            }
+        }
+    }
+    out
+}
+
+/// Checks the class lists of every `tw!`, `tw_fmt!` and `#[tw]` literal as the
+/// macros do, and lists every diagnostic: a build stops at the first crate
+/// with an error, and so doesn't check the crates that depend on it. With
+/// `fix`, writes the class an arbitrary value is named by where there is one
+/// (`h-[1rem]` → `h-4`), then lists what is left. What is checked when the
+/// crate is built (a `{CONST}`'s classes, conflicts across `tw_fmt!` parts) is
+/// not, nor are the placeholders themselves (a `tw!` one that is no const
+/// path, a `tw_fmt!` argument that is missing or unused).
+fn verify(project: &Project, fix: bool) -> Result<bool, String> {
+    let (configs, mut manifests) = manifests(project)?;
+    // As for the macros. Not for `migrate`: it is for one build, and a string
+    // wrapped then fails the builds after it.
+    if tailwind_typed_core::skip_collisions() {
+        manifests.iter_mut().for_each(|(_, m)| m.collisions.clear());
+    }
+    let (mut fixed, mut errors) = (0, 0);
+    for file in project.literal_files().into_iter().filter(|f| project.reports(&f.path)) {
+        let of = projects_of(project, &configs, &manifests, &file.path);
+        let mut findings = literal_findings(&file, &of);
+        let edits: Vec<(Span, String)> = findings.iter().filter_map(|f| f.edit.clone()).collect();
+        let mut file = file;
+        if fix && !edits.is_empty() {
+            let text = Span::rewrite(&file.text, &edits);
+            std::fs::write(&file.path, &text).map_err(at(&file.path))?;
+            println!("wrote {} class(es) in {}", edits.len(), project.rel(&file.path));
+            fixed += edits.len();
+            file = Source { path: file.path, literals: literals::find(&text)?, text };
+            findings = literal_findings(&file, &of);
+        }
+        for f in &findings {
+            let (line, column) = Span { start: f.start, end: f.start }.line_column(&file.text);
+            let place = f.class.as_ref().map_or(String::new(), |class| format!(" (in `{class}`)"));
+            let hint = if f.edit.is_some() { " (`cargo tw verify --fix` writes it)" } else { "" };
+            eprintln!("{}:{line}:{column}: error: {}{place}{hint}", project.rel(&file.path), f.message);
+        }
+        errors += findings.len();
+    }
+    if fixed > 0 {
+        println!("wrote {fixed} class(es) an arbitrary value is named by; run `cargo tw fmt` to sort them");
+    }
+    if errors == 0 {
+        println!("all class literals pass the check");
+        return Ok(true);
+    }
+    eprintln!("{errors} error(s) in class literals");
+    Ok(false)
+}
+
+/// The names and manifests of the projects `file` is checked against, from
+/// [`manifests`]'s.
+fn projects_of<'a>(
+    project: &Project,
+    configs: &[PathBuf],
+    manifests: &'a [Named],
+    file: &Path,
+) -> Vec<(&'a str, &'a tailwind_typed_core::Manifest)> {
+    project_indexes(project, configs, file).into_iter().map(|i| (manifests[i].0.as_str(), &manifests[i].1)).collect()
+}
+
+/// [`projects_of`] as indexes into `configs`.
+fn project_indexes(project: &Project, configs: &[PathBuf], file: &Path) -> Vec<usize> {
+    project.projects_of(file).iter().filter_map(|c| configs.iter().position(|known| known == c)).collect()
+}
+
 /// A source file with rsx `class:` attributes, for `migrate`.
 struct ClassFile {
     path: PathBuf,
@@ -892,13 +1035,10 @@ fn first_error(manifests: &[Named], projects: &[usize], v: &str) -> Option<Strin
     tailwind_typed_core::check_classes_in(&of, v).diagnostics.first().map(|d| d.message.clone())
 }
 
-/// Rewrites rsx `class: "…"` strings that pass the check to `class: tw!("…")`
-/// (in every branch of a conditional value), importing `tw` where the file
-/// doesn't. Strings with `{…}` (rsx formatting) or that fail the check are
-/// listed and left alone, with the other strings of their attribute.
-fn migrate(project: &Project, check: bool) -> Result<bool, String> {
-    // The projects a source file can be checked against: this one, and those
-    // that share a linked crate with it. A string must pass in each of its file's.
+/// The projects a source file can be checked against: this one, and those
+/// that share a linked crate with it (a class must pass in each of its
+/// file's), with their manifests.
+fn manifests(project: &Project) -> Result<(Vec<PathBuf>, Vec<Named>), String> {
     let mut configs = vec![project.config.clone()];
     for config in project.linked.iter().flat_map(|(_, configs)| configs) {
         if !configs.contains(config) {
@@ -913,6 +1053,15 @@ fn migrate(project: &Project, check: bool) -> Result<bool, String> {
             .ok_or_else(|| format!("{name} has no manifest yet; run `cargo tw manifest` first"))?;
         manifests.push((name, manifest));
     }
+    Ok((configs, manifests))
+}
+
+/// Rewrites rsx `class: "…"` strings that pass the check to `class: tw!("…")`
+/// (in every branch of a conditional value), importing `tw` where the file
+/// doesn't. Strings with `{…}` (rsx formatting) or that fail the check are
+/// listed and left alone, with the other strings of their attribute.
+fn migrate(project: &Project, check: bool) -> Result<bool, String> {
+    let (configs, mut manifests) = manifests(project)?;
     let mut files = class_files(project, &configs, &manifests);
     keep_hazard_spellings(&configs, &mut manifests, &mut files)?;
     let (wrapped, left, edited) = wrap_class_strings(project, files, check)?;
@@ -931,8 +1080,7 @@ fn class_files(project: &Project, configs: &[PathBuf], manifests: &[Named]) -> V
             continue;
         }
         let Ok((found, _)) = literals::raw_classes(&src) else { continue };
-        let projects: Vec<usize> =
-            project.projects_of(&path).iter().filter_map(|c| configs.iter().position(|known| known == c)).collect();
+        let projects = project_indexes(project, configs, &path);
         let verdicts: Vec<_> =
             found.iter().map(|attr| wrappable(&src, attr, |v| first_error(manifests, &projects, v))).collect();
         files.push(ClassFile { path, src, found, verdicts, projects });
@@ -1401,6 +1549,14 @@ fn check_all(project: &Project) -> Result<bool, String> {
     if project.settings.inline.is_some() {
         ok &= inline(project, true)?;
     }
+    match verify(project, false) {
+        Ok(passed) => ok &= passed,
+        // No manifest: the other checks still run.
+        Err(e) => {
+            eprintln!("error: {e}");
+            ok = false;
+        }
+    }
     if project.settings.lint {
         ok &= lint(project)?;
     }
@@ -1732,6 +1888,7 @@ mod tests {
         for (line, command) in [
             ("inline --check", Command::Inline { check: true }),
             ("migrate --check", Command::Migrate { check: true }),
+            ("verify --fix", Command::Verify { fix: true }),
             ("dead", Command::Dead),
             ("install", Command::Install),
         ] {
@@ -1745,6 +1902,8 @@ mod tests {
         assert_eq!(err("tw fmt --chekc"), "unknown flag `--chekc`");
         assert_eq!(err("lint --check"), "`cargo tw lint` doesn't take `--check`");
         assert_eq!(err("fmt --report"), "`cargo tw fmt` doesn't take `--report`");
+        assert_eq!(err("fmt --fix"), "`cargo tw fmt` doesn't take `--fix`");
+        assert_eq!(err("verify --check"), "`cargo tw verify` doesn't take `--check`");
         assert_eq!(err("init --all"), "`cargo tw init` doesn't take `--all`");
         assert_eq!(err("manifest --input x.css"), "`cargo tw manifest` doesn't take `--input`");
         assert_eq!(err("init --check"), "`cargo tw init` doesn't take `--check`");

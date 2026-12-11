@@ -23,6 +23,12 @@ impl Span {
         src[..self.start].matches('\n').count() + 1
     }
 
+    /// The line and the column (in characters) of `src` it starts at, both counted from 1.
+    pub fn line_column(self, src: &str) -> (usize, usize) {
+        let before = &src[..self.start];
+        (self.line(src), before[before.rfind('\n').map_or(0, |i| i + 1)..].chars().count() + 1)
+    }
+
     /// `src` with the text at each of `edits` replaced. They don't overlap.
     pub fn rewrite(src: &str, edits: &[(Span, String)]) -> String {
         let mut edits: Vec<&(Span, String)> = edits.iter().collect();

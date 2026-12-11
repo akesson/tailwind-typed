@@ -7,11 +7,14 @@ use tailwind_typed_core::{check, Manifest};
 
 fn manifest() -> &'static Manifest {
     static M: OnceLock<Manifest> = OnceLock::new();
-    M.get_or_init(|| {
-        let json = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/tw-manifest.json"))
-            .expect("fixture manifest");
-        Manifest::from_json(&json).unwrap()
-    })
+    M.get_or_init(fresh)
+}
+
+/// A copy of the fixture manifest to change.
+fn fresh() -> Manifest {
+    let json = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/tw-manifest.json"))
+        .expect("fixture manifest");
+    Manifest::from_json(&json).unwrap()
 }
 
 #[track_caller]
@@ -689,4 +692,27 @@ fn many_compound_variants_below_one_another() {
     accepts(&format!("{}active:flex", "group-has-not-".repeat(12)));
     let nothing = format!("{}md", "group-not-".repeat(20));
     rejects(&format!("{nothing}:flex"), &nothing, "unknown variant");
+}
+
+#[test]
+fn the_fix_is_the_class_every_project_names() {
+    use tailwind_typed_core::check_classes_in;
+    let fix = |other: &Manifest| {
+        let d = check_classes_in(&[("a", manifest()), ("b", other)], "flex h-[1rem]").diagnostics;
+        d.iter().map(|d| (d.message.clone(), d.fix.clone())).collect::<Vec<_>>()
+    };
+    let one = |m: &Manifest| check(m, "h-[1rem]")[0].fix.clone();
+    assert_eq!(one(manifest()), Some("h-4".into()));
+    assert_eq!(check(manifest(), "max-w-[18rem]")[0].fix, None, "two names: the choice is yours");
+
+    // `b` has another error for it too, and names `h-4` as well: written.
+    let mut collides = fresh();
+    collides.collisions.insert("h-[1rem]".into(), "a legacy rule".into());
+    let d = fix(&collides);
+    assert!(d.iter().any(|(m, f)| m.contains("is `h-4`") && f.as_deref() == Some("h-4")), "{d:#?}");
+    // `h-4` fails in `b`: not written.
+    let mut fails = fresh();
+    fails.collisions.insert("h-4".into(), "a legacy rule".into());
+    let d = fix(&fails);
+    assert!(d.iter().any(|(m, _)| m.contains("is `h-4`")) && d.iter().all(|(_, f)| f.is_none()), "{d:#?}");
 }

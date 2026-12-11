@@ -82,7 +82,33 @@ impl<'a> Quantity<'a> {
 /// (`tracking-[0.013rem]`), a copy of the token that has drifted from it.
 /// Only a class of the same root, that sets the same properties and passes
 /// every check (no legacy collision, not banned).
-pub(crate) fn arbitrary_is_named(m: &Manifest, utility: &str) -> Option<String> {
+/// The message, and the class to write when there is one.
+pub(crate) fn arbitrary_is_named(m: &Manifest, utility: &str) -> Option<(String, Option<String>)> {
+    let named = named_classes(m, utility)?;
+    let list = named.classes.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(" or ");
+    let message = match named.rounded_from {
+        None => format!("`{utility}` is {list}; write that"),
+        Some(near) => format!("`{utility}` differs from {list} (`{near}`) only by rounding; write {list}"),
+    };
+    let fix = match &named.classes[..] {
+        [class] => Some(class.clone()),
+        _ => None,
+    };
+    Some((message, fix))
+}
+
+/// The classes to write for an arbitrary value that a named class sets (see
+/// the check's error): at most 3, the utility's modifier kept.
+#[derive(Debug)]
+struct Named {
+    classes: Vec<String>,
+    /// The classes' value, when the utility's differs from it by rounding.
+    rounded_from: Option<String>,
+}
+
+/// The classes `utility` (`tracking-[0.0125rem]`, no variants) is to be
+/// written as: `tracking-1`. `None` when no named class sets its value.
+fn named_classes(m: &Manifest, utility: &str) -> Option<Named> {
     let (root, value, modifier) = arbitrary_parts(utility)?;
     let entry = m.canonical.get(root)?;
     let want = Quantity::parse(value)?;
@@ -126,15 +152,13 @@ pub(crate) fn arbitrary_is_named(m: &Manifest, utility: &str) -> Option<String> 
             }
         }
     }
-    let list = |classes: &[String]| classes.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(" or ");
     if !same.is_empty() {
         same.truncate(3);
-        return Some(format!("`{utility}` is {}; write that", list(&same)));
+        return Some(Named { classes: same, rounded_from: None });
     }
     let near = near?;
     rounded.truncate(3);
-    let classes = list(&rounded);
-    Some(format!("`{utility}` differs from {classes} (`{near}`) only by rounding; write {classes}"))
+    Some(Named { classes: rounded, rounded_from: Some(near.to_string()) })
 }
 
 #[cfg(test)]
