@@ -12,14 +12,12 @@ use std::time::SystemTime;
 use syn::punctuated::Punctuated;
 use syn::{Expr, LitStr, Token};
 use tailwind_typed_core::format::parse_format;
-use tailwind_typed_core::{check_classes_in, conflict_reason, Checked, ClassKey, Diagnostic, Manifest, MANIFEST_FILE};
+use tailwind_typed_core::{
+    check_class_list, check_classes_in, conflict_reason, skip_collisions, Checked, ClassKey, Diagnostic, Manifest,
+    MANIFEST_FILE, SKIP_COLLISIONS_ENV,
+};
 
 const MANIFEST_ENV: &str = "TAILWIND_TYPED_MANIFEST";
-/// Set (to anything but `0`): the manifest's legacy collisions are not errors.
-/// The way out when the legacy stylesheet is written by a build that needs a
-/// crate compiled which collides with a rule that the stylesheet on disk
-/// still has: build with it, then regenerate the manifest.
-const SKIP_COLLISIONS_ENV: &str = "TAILWIND_TYPED_SKIP_COLLISIONS";
 
 /// A checked class list: `tw!("flex gap-2")` → `tailwind_typed::Tw`. `{CONST}`
 /// placeholders name other `Tw` consts: `tw!("{BASE} p-4")`. See the
@@ -68,7 +66,7 @@ fn tw_value(m: &Loaded, lit: &LitStr) -> Result<proc_macro2::TokenStream, proc_m
     let mut parts = Vec::new();
     let mut errors = proc_macro2::TokenStream::new();
     for ph in &parsed.placeholders {
-        let d = |message: &str| Diagnostic { start: ph.start, end: ph.end, message: message.into() };
+        let d = |message: &str| Diagnostic { start: ph.start, end: ph.end, message: message.into(), fix: None };
         let label = ph.inner.trim();
         match syn::parse_str::<Expr>(label) {
             Ok(e) => match known(&e) {
@@ -210,7 +208,7 @@ fn length(name: &str, unit_px: f64, input: TokenStream) -> TokenStream {
             quote!({ #track #minus #abs }).into()
         }
         Err(message) => {
-            let error = report(&lit, &value, &Diagnostic { start: 0, end: value.len(), message });
+            let error = report(&lit, &value, &Diagnostic { start: 0, end: value.len(), message, fix: None });
             quote!({ #error 0.0 }).into()
         }
     }
@@ -292,7 +290,7 @@ pub fn tw_fmt(input: TokenStream) -> TokenStream {
     let mut next = 0;
     for ph in &parsed.placeholders {
         let inner = ph.inner.trim();
-        let d = |message: String| Diagnostic { start: ph.start, end: ph.end, message };
+        let d = |message: String| Diagnostic { start: ph.start, end: ph.end, message, fix: None };
         let arg_index = if inner.is_empty() {
             next += 1;
             Some(next - 1)
@@ -429,26 +427,15 @@ fn tails(m: &Loaded, e: &mut Expr, errors: &mut proc_macro2::TokenStream, inline
         Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => {
             let s = s.clone();
             let value = s.value();
-            let diagnostics = match parse_format(&value) {
-                Err(d) => vec![d],
-                Ok(f) if !f.placeholders.is_empty() => vec![Diagnostic {
-                    start: f.placeholders[0].start,
-                    end: f.placeholders[0].end,
-                    message: "a class list in a tw_fmt! argument takes no placeholders; use tw! with consts".into(),
-                }],
-                Ok(_) => {
-                    let c = m.check(&value);
-                    if c.diagnostics.is_empty() {
-                        let classes = collapse(&value);
-                        let k = key_slice(&c.keys);
-                        *e = syn::parse_quote_spanned!(s.span()=> ::tailwind_typed::Tw::__new(#classes, #k));
-                        out.push(Tail::Lit(s, c.keys));
-                        return;
-                    }
-                    c.diagnostics
-                }
-            };
-            errors.extend(diagnostics.iter().map(|d| report_inline(&s, &value, d, inline_in)));
+            let c = check_class_list(&m.projects(), &value);
+            if c.diagnostics.is_empty() {
+                let classes = collapse(&value);
+                let k = key_slice(&c.keys);
+                *e = syn::parse_quote_spanned!(s.span()=> ::tailwind_typed::Tw::__new(#classes, #k));
+                out.push(Tail::Lit(s, c.keys));
+                return;
+            }
+            errors.extend(c.diagnostics.iter().map(|d| report_inline(&s, &value, d, inline_in)));
         }
         Expr::Macro(mac) if mac.mac.path.segments.last().is_some_and(|s| s.ident == "tw") => {
             // Checked (and reported) by its own expansion; only its keys are needed here.
@@ -924,7 +911,7 @@ fn load_manifest(at: &impl ToTokens) -> Result<Loaded, proc_macro2::TokenStream>
         if !cache.get(&path).is_some_and(|c| c.mtime == modified) {
             let json = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let mut manifest = Manifest::from_json(&json).map_err(|e| format!("{}: {e}", path.display()))?;
-            if std::env::var_os(SKIP_COLLISIONS_ENV).is_some_and(|v| !v.is_empty() && v != "0") {
+            if skip_collisions() {
                 manifest.collisions.clear();
             }
             let manifest = Arc::new(manifest);

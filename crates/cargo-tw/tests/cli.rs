@@ -603,7 +603,7 @@ fn app(name: &str, more_config: &str) -> Tree {
                  const B: Tw = tw!(\n    \"gap-2\n     grid\"\n);\n\
                  const ESCAPED: Tw = tw!(\"p-2\\tflex\");\n\
                  fn f(full: bool) -> String {\n    \
-                 tw_fmt!(\"p-4 flex {} gap-4 block\", if full { \"w-full\" } else { \"w-4\" }).into()\n}\n\
+                 tw_fmt!(\"p-4 flex {} gap-4 grid-cols-2\", if full { \"w-full\" } else { \"w-4\" }).into()\n}\n\
                  fn view() -> Element {\n    rsx! {\n        \
                  div { class: \"card left-6\", \"text\" }\n        \
                  div { class: \"left-6\" }\n    }\n}\n",
@@ -620,7 +620,7 @@ fn fmt_sorts_literals_into_tailwinds_order() {
         .fails()
         .stderr("src/main.rs:2: not in Tailwind order; expected \"flex p-2\"")
         .stderr("src/main.rs:4: not in Tailwind order; expected \"grid\n     gap-2\"")
-        .stderr("src/main.rs:9: not in Tailwind order; expected \"flex p-4 {} block gap-4\"")
+        .stderr("src/main.rs:9: not in Tailwind order; expected \"flex p-4 {} grid-cols-2 gap-4\"")
         .stderr("left 1 literal(s) with escape sequences as written")
         .stderr("3 literal(s) not sorted; run `cargo tw fmt`");
     assert_eq!(dir.read("src/main.rs"), before, "--check writes nothing");
@@ -632,7 +632,7 @@ fn fmt_sorts_literals_into_tailwinds_order() {
         before
             .replace("\"p-2 flex\"", "\"flex p-2\"")
             .replace("\"gap-2\n     grid\"", "\"grid\n     gap-2\"")
-            .replace("\"p-4 flex {} gap-4 block\"", "\"flex p-4 {} block gap-4\"")
+            .replace("\"p-4 flex {} gap-4 grid-cols-2\"", "\"flex p-4 {} grid-cols-2 gap-4\"")
     );
     dir.tw(&["fmt", "--check"]).ok().stdout("all class literals are in Tailwind order");
     dir.tw(&["fmt"]).ok().stdout("all class literals are in Tailwind order");
@@ -838,6 +838,7 @@ fn check_runs_every_check() {
         ))
         .stdout("all class literals are in Tailwind order")
         .stdout("tw-inline.css is up to date")
+        .stdout("all class literals pass the check")
         .stdout("no unchecked class strings");
     dir.write("Cargo.lock", &lock(ours));
     dir.tw(&["check"]).ok().silent_about("Cargo.lock");
@@ -845,6 +846,12 @@ fn check_runs_every_check() {
     // Each check fails `check` on its own.
     dir.write("src/more.rs", "const MORE: Tw = tw!(\"p-8\");\n");
     dir.tw(&["check"]).fails().stderr("tw-inline.css is stale").stdout("all class literals are in Tailwind order");
+    dir.write("src/more.rs", "const MORE: Tw = tw!(\"flex block\");\n");
+    dir.tw(&["inline"]).ok();
+    dir.tw(&["check"])
+        .fails()
+        .stderr("src/more.rs:1:28: error: `block` conflicts with `flex`")
+        .stderr("1 error(s) in class literals");
 }
 
 #[test]
@@ -882,4 +889,46 @@ fn check_finds_a_crate_that_another_app_compiles() {
     // The fix it names.
     dir.write("pages/summary/tailwind-typed.json", "{ \"project\": [\"../../apps/shop\", \"../../apps/admin\"] }\n");
     dir.tw(&["check", "--all"]).ok().silent_about("compiles it too");
+}
+
+#[test]
+fn verify_lists_every_error_and_fix_writes_the_named_class() {
+    let source = "fn view() -> Element {\n    rsx! {\n        \
+                  div { class: tw!(\"flex h-[1rem] md:tracking-[0.0125rem]\") }\n        \
+                  div { class: tw!(\"crad text-[0.8888rem]/6\") }\n        \
+                  div { class: tw_fmt!(\"p-2 {}\", if on { \"tracking-[0.013rem]\" } else { \"\" }) }\n        \
+                  div { class: tw_fmt!(\"m-1 {if on { \\\"h-[1rem]\\\" } else { \\\"\\\" }}\") }\n        \
+                  div { class: tw!(\"max-w-[18rem]\") }\n        \
+                  div { class: tw!(\"\\th-[2rem]\") }\n    }\n}\n";
+    // Windows line endings, in a literal too.
+    let crlf = "const A: Tw = tw!(\"flex\r\n    h-[1rem]\");\r\n";
+    let dir = fixture_project("verify", &[("src/main.rs", source), ("src/crlf.rs", crlf)]);
+    let out = dir.tw(&["verify"]);
+    out.fails()
+        // Every error, where the class is.
+        .stderr("src/main.rs:3:32: error: `h-[1rem]` is `h-4`; write that (`cargo tw verify --fix` writes it)\n")
+        .stderr("src/main.rs:3:44: error: `tracking-[0.0125rem]` is `tracking-1`; write that (")
+        .stderr("src/main.rs:4:27: error: unknown utility `crad`")
+        .stderr("src/main.rs:4:32: error: `text-[0.8888rem]/6` is `text-5/6`; write that (")
+        .stderr(
+            "src/main.rs:5:49: error: `tracking-[0.013rem]` differs from `tracking-1` (`0.0125rem`) only by rounding",
+        )
+        // Two to choose from: not written.
+        .stderr("src/main.rs:7:27: error: `max-w-[18rem]` is `max-w-72` or `max-w-2xs`; write that\n")
+        // A string inside the format string, an escape sequence: at the literal, and not written.
+        .stderr("src/main.rs:6:30: error: `h-[1rem]` is `h-4`; write that (in `h-[1rem]`)\n")
+        .stderr("src/main.rs:8:26: error: `h-[2rem]` is `h-8`; write that (in `h-[2rem]`)\n")
+        .stderr("src/crlf.rs:2:5: error: `h-[1rem]` is `h-4`")
+        .stderr("9 error(s) in class literals");
+
+    dir.tw(&["verify", "--fix"]).fails().stdout("wrote 4 class(es) in src/main.rs");
+    let fixed = dir.read("src/main.rs");
+    assert!(fixed.contains("tw!(\"flex h-4 md:tracking-1\")"), "{fixed}");
+    assert!(fixed.contains("tw!(\"crad text-5/6\")"), "{fixed}");
+    assert!(fixed.contains("if on { \"tracking-1\" }"), "{fixed}");
+    // Not where the text isn't the class list as written.
+    assert!(fixed.contains("\\\"h-[1rem]\\\""), "{fixed}");
+    assert!(fixed.contains("\\th-[2rem]"), "{fixed}");
+    assert_eq!(dir.read("src/crlf.rs"), "const A: Tw = tw!(\"flex\r\n    h-4\");\r\n");
+    dir.tw(&["verify", "--fix"]).fails().silent_about("wrote").stderr("4 error(s) in class literals");
 }

@@ -13,7 +13,7 @@ pub mod project;
 pub mod tails;
 
 pub use check::{
-    check, check_classes, check_classes_in, conflict_reason, fnv1a, resolve, tokenize, Checked, ClassKey, Diagnostic,
-    Props,
+    check, check_class_list, check_classes, check_classes_in, conflict_reason, fnv1a, resolve, skip_collisions,
+    tokenize, Checked, ClassKey, Diagnostic, Props, SKIP_COLLISIONS_ENV,
 };
 pub use manifest::{content_hash, Manifest, MANIFEST_FILE, MANIFEST_VERSION};

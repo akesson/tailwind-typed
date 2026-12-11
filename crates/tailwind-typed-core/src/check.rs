@@ -10,6 +10,9 @@ pub struct Diagnostic {
     pub start: usize,
     pub end: usize,
     pub message: String,
+    /// The text to write instead of `start..end`, when there is exactly one
+    /// (`h-[1rem]` → `h-4`): what `cargo tw verify --fix` writes.
+    pub fix: Option<String>,
 }
 
 /// What a utility sets, if known.
@@ -109,11 +112,49 @@ pub fn check_classes_in(projects: &[(&str, &Manifest)], input: &str) -> Checked 
         .map(|(mut d, names)| {
             if names.len() < projects.len() {
                 d.message = format!("{} (in the project of {})", d.message, names.join(", "));
+                // Written only when every project names the same class.
+                let utility = &input[d.start..d.end];
+                if !projects
+                    .iter()
+                    .all(|(_, m)| crate::named::arbitrary_is_named(m, utility).and_then(|(_, f)| f) == d.fix)
+                {
+                    d.fix = None;
+                }
             }
             d
         })
         .collect();
     first
+}
+
+/// A plain class list where `tw_fmt!` takes one (an argument, a branch of
+/// one): [`check_classes_in`], or why the string is no class list (a
+/// placeholder, an unmatched brace).
+pub fn check_class_list(projects: &[(&str, &Manifest)], value: &str) -> Checked {
+    let error = |d| Checked { diagnostics: vec![d], keys: Vec::new() };
+    match crate::format::parse_format(value) {
+        Err(d) => error(d),
+        Ok(f) => match f.placeholders.first() {
+            Some(ph) => error(Diagnostic {
+                start: ph.start,
+                end: ph.end,
+                message: "a class list in a tw_fmt! argument takes no placeholders; use tw! with consts".into(),
+                fix: None,
+            }),
+            None => check_classes_in(projects, value),
+        },
+    }
+}
+
+/// Set (to anything but `0`): the manifest's legacy collisions are not errors.
+/// The way out when the legacy stylesheet is written by a build that needs a
+/// crate compiled which collides with a rule that the stylesheet on disk
+/// still has: build with it, then regenerate the manifest.
+pub const SKIP_COLLISIONS_ENV: &str = "TAILWIND_TYPED_SKIP_COLLISIONS";
+
+/// Whether [`SKIP_COLLISIONS_ENV`] is set.
+pub fn skip_collisions() -> bool {
+    std::env::var_os(SKIP_COLLISIONS_ENV).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// [`check`], plus the conflict keys of the accepted classes.
@@ -125,18 +166,19 @@ pub fn check_classes(m: &Manifest, input: &str) -> Checked {
     let mut seen_tokens: Vec<&str> = Vec::new();
 
     for &(start, token) in &tokens {
-        let mut d =
-            |s: usize, e: usize, message: String| diags.push(Diagnostic { start: start + s, end: start + e, message });
+        let mut d = |s: usize, e: usize, message: String, fix: Option<String>| {
+            diags.push(Diagnostic { start: start + s, end: start + e, message, fix })
+        };
         let whole = token.len();
 
         if seen_tokens.contains(&token) {
-            d(0, whole, format!("duplicate class `{token}`"));
+            d(0, whole, format!("duplicate class `{token}`"), None);
             continue;
         }
         seen_tokens.push(token);
 
         if let Some(why) = m.collisions.get(token) {
-            d(0, whole, format!("`{token}` collides with a legacy class: {why}"));
+            d(0, whole, format!("`{token}` collides with a legacy class: {why}"), None);
             continue;
         }
 
@@ -146,7 +188,7 @@ pub fn check_classes(m: &Manifest, input: &str) -> Checked {
         ctx.sort_unstable();
         let key = fnv1a(format!("{}|{}|{}", ctx.join(":"), c.important, props.join(",")).as_bytes());
         if let Some(other) = keys.iter().find(|k| k.key == key) {
-            d(0, whole, format!("`{token}` conflicts with `{}`: {}", other.class, conflict_reason(&props)));
+            d(0, whole, format!("`{token}` conflicts with `{}`: {}", other.class, conflict_reason(&props)), None);
         }
         keys.push(ClassKey { class: token.to_string(), key, props });
     }
@@ -174,12 +216,12 @@ fn class_props(
     token: &str,
     c: &Candidate,
     local_vars: &[&str],
-    d: &mut impl FnMut(usize, usize, String),
+    d: &mut impl FnMut(usize, usize, String, Option<String>),
 ) -> Option<Vec<String>> {
     let variants_ok = check_variants(m, c, d);
     let (us, ue) = (c.utility_offset, c.utility_offset + c.utility.len());
     if let Some((pat, why)) = banned_utility(m, c.utility) {
-        d(us, ue, format!("`{}` is banned in this project (`{pat}`): {why}", c.utility));
+        d(us, ue, format!("`{}` is banned in this project (`{pat}`): {why}", c.utility), None);
         return None;
     }
     let props = utility_props(m, token, c, d)?;
@@ -191,14 +233,14 @@ fn class_props(
 }
 
 /// Whether every variant of the class is one Tailwind has and the project allows.
-fn check_variants(m: &Manifest, c: &Candidate, d: &mut impl FnMut(usize, usize, String)) -> bool {
+fn check_variants(m: &Manifest, c: &Candidate, d: &mut impl FnMut(usize, usize, String, Option<String>)) -> bool {
     let mut ok = true;
     for &(off, v) in &c.variants {
         if let Err(msg) = check_variant(m, v) {
-            d(off, off + v.len(), msg);
+            d(off, off + v.len(), msg, None);
             ok = false;
         } else if let Some((name, why)) = banned_variant(m, v) {
-            d(off, off + v.len(), format!("variant `{name}:` is banned in this project: {why}"));
+            d(off, off + v.len(), format!("variant `{name}:` is banned in this project: {why}"), None);
             ok = false;
         }
     }
@@ -208,7 +250,12 @@ fn check_variants(m: &Manifest, c: &Candidate, d: &mut impl FnMut(usize, usize, 
 /// [`resolve`] of the class's utility. `None` for one Tailwind generates
 /// nothing for: a mistake (said to `d`), or a class that sets nothing on
 /// purpose (a marker, a legacy class).
-fn utility_props(m: &Manifest, token: &str, c: &Candidate, d: &mut impl FnMut(usize, usize, String)) -> Option<Props> {
+fn utility_props(
+    m: &Manifest,
+    token: &str,
+    c: &Candidate,
+    d: &mut impl FnMut(usize, usize, String, Option<String>),
+) -> Option<Props> {
     let mut msg = match resolve(m, c.utility) {
         Ok(props) => return Some(props),
         Err(msg) => msg,
@@ -217,7 +264,12 @@ fn utility_props(m: &Manifest, token: &str, c: &Candidate, d: &mut impl FnMut(us
         // `group`, `peer/item`: markers that `group-*:`/`peer-*:` variants select on.
         if let Some(name) = marker(m, token) {
             if name.is_some_and(|n| n.is_empty() || n.contains('/')) {
-                d(0, token.len(), format!("`{token}`: the name after `/` must be a plain word, like `group/item`"));
+                d(
+                    0,
+                    token.len(),
+                    format!("`{token}`: the name after `/` must be a plain word, like `group/item`"),
+                    None,
+                );
             }
             return None;
         }
@@ -230,28 +282,33 @@ fn utility_props(m: &Manifest, token: &str, c: &Candidate, d: &mut impl FnMut(us
             msg.push_str(&format!("; did you mean `{s}`?"));
         }
     }
-    d(c.utility_offset, c.utility_offset + c.utility.len(), msg);
+    d(c.utility_offset, c.utility_offset + c.utility.len(), msg, None);
     None
 }
 
 /// Whether the values in the utility are ones to use: variables that are
 /// defined and of the type the utility takes, no color written out that the
 /// theme has a name for.
-fn check_values(m: &Manifest, c: &Candidate, local_vars: &[&str], d: &mut impl FnMut(usize, usize, String)) -> bool {
+fn check_values(
+    m: &Manifest,
+    c: &Candidate,
+    local_vars: &[&str],
+    d: &mut impl FnMut(usize, usize, String, Option<String>),
+) -> bool {
     let (us, ue) = (c.utility_offset, c.utility_offset + c.utility.len());
     let mut ok = true;
     for (name, (vs, ve)) in var_refs(c.utility) {
         if !var_defined(m, name, local_vars) {
-            d(us + vs, us + ve, undefined_var(m, name));
+            d(us + vs, us + ve, undefined_var(m, name), None);
             ok = false;
         }
     }
-    for msg in
-        [var_type_mismatch(m, c.utility), hex_is_token(m, c.utility), crate::named::arbitrary_is_named(m, c.utility)]
-            .into_iter()
-            .flatten()
-    {
-        d(us, ue, msg);
+    for msg in [var_type_mismatch(m, c.utility), hex_is_token(m, c.utility)].into_iter().flatten() {
+        d(us, ue, msg, None);
+        ok = false;
+    }
+    if let Some((msg, fix)) = crate::named::arbitrary_is_named(m, c.utility) {
+        d(us, ue, msg, fix);
         ok = false;
     }
     ok
