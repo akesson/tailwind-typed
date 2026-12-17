@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # cargo-tw's tests run the generator (crates/cargo-tw/tests/cli.rs).
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: rustup toolchain install
@@ -63,7 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: rustup toolchain install && rustup component add llvm-tools-preview
@@ -91,7 +91,7 @@ jobs:
       CARGO_TW: ${{ github.workspace }}/target/debug/cargo-tw
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -125,7 +125,7 @@ jobs:
       CARGO_TW: ${{ github.workspace }}/target/debug/cargo-tw
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: rustup toolchain install
@@ -153,7 +153,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: rustup toolchain install
